@@ -17,10 +17,12 @@ import (
 // replaces a file: when anything is at path already, it returns ErrExists and
 // leaves it as it is.
 func Create(path string) error {
-	return create(path, &Config{
-		account: Account{provider: ProviderBitbucketCloud, credential: CredentialKeychain},
-		repos:   map[string]Repository{},
-	})
+	unlock, err := prepare(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return create(path, empty())
 }
 
 // AddRepository adds one repository to the configuration, in dry-run mode
@@ -28,7 +30,8 @@ func Create(path string) error {
 // configuration when there is none.
 //
 // Every other setting is kept as it is, a live mode included. A configuration
-// that does not load is not changed.
+// that does not load is not changed. Two calls at the same moment, also from
+// two processes, do not lose each other's repository.
 func AddRepository(path, alias, name string, allow []Action) error {
 	if !validAlias(alias) {
 		return fmt.Errorf("the alias is not valid: %s", aliasRule)
@@ -45,11 +48,19 @@ func AddRepository(path, alias, name string, allow []Action) error {
 		}
 	}
 
+	// The lock is held from before the configuration is read until the new
+	// one is in place and checked.
+	unlock, err := prepare(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	cfg, err := Load(path)
 	missing := errors.Is(err, fs.ErrNotExist)
 	switch {
 	case missing:
-		cfg = &Config{account: Account{provider: ProviderBitbucketCloud, credential: CredentialKeychain}}
+		cfg = empty()
 	case err != nil:
 		return err
 	}
@@ -63,9 +74,6 @@ func AddRepository(path, alias, name string, allow []Action) error {
 	}
 
 	next := &Config{account: cfg.account, repos: maps.Clone(cfg.repos)}
-	if next.repos == nil {
-		next.repos = map[string]Repository{}
-	}
 	next.repos[alias] = Repository{
 		alias:      alias,
 		name:       name,
@@ -79,22 +87,35 @@ func AddRepository(path, alias, name string, allow []Action) error {
 	return replace(path, next)
 }
 
+func empty() *Config {
+	return &Config{
+		account: Account{provider: ProviderBitbucketCloud, credential: CredentialKeychain},
+		repos:   map[string]Repository{},
+	}
+}
+
+// prepare makes sure that the directory of the configuration exists and
+// locks it against other Hardline processes that change the configuration.
+func prepare(path string) (unlock func(), err error) {
+	if !supported {
+		return nil, errUnsupported
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("cannot create the configuration directory: %w", err)
+	}
+	return lockDir(dir)
+}
+
 // create writes a configuration where there is none. The file appears
 // complete or not at all, and a file that is already there, or that another
-// process creates at the same moment, is never replaced.
+// program creates at the same moment, is never replaced.
 func create(path string, cfg *Config) error {
-	if !supported {
-		return errUnsupported
-	}
 	data, err := candidate(cfg)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("cannot create the configuration directory: %w", err)
-	}
-	tmp, err := writeTemp(dir, data)
+	tmp, err := writeTemp(filepath.Dir(path), data)
 	if err != nil {
 		return err
 	}
@@ -109,7 +130,7 @@ func create(path string, cfg *Config) error {
 	return verify(path)
 }
 
-// replace writes a new version of a configuration that was just loaded.
+// replace writes a new version of the configuration that was just loaded.
 func replace(path string, cfg *Config) error {
 	data, err := candidate(cfg)
 	if err != nil {
@@ -127,11 +148,14 @@ func replace(path string, cfg *Config) error {
 }
 
 // candidate returns the bytes of a configuration, after checking that the
-// strict loader accepts them.
+// loader will accept them: their size and their content.
 func candidate(cfg *Config) ([]byte, error) {
 	data, err := encode(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("cannot write the configuration: %w", err)
+	}
+	if len(data) > maxSize {
+		return nil, errors.New("nothing was written, because the configuration would be larger than 1 MiB, which Hardline does not load")
 	}
 	if _, err := decode(data); err != nil {
 		var le *LoadError
@@ -147,26 +171,6 @@ func candidate(cfg *Config) ([]byte, error) {
 func verify(path string) error {
 	_, err := Load(path)
 	return err
-}
-
-// writeTemp writes data to a new private file in dir and returns its name.
-func writeTemp(dir string, data []byte) (string, error) {
-	f, err := os.CreateTemp(dir, ".config-*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("cannot write in the configuration directory: %w", err)
-	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(f.Name())
-		return "", fmt.Errorf("cannot write the configuration: %w", err)
-	}
-	return f.Name(), nil
 }
 
 // The file as it is written. Loading does not use these types: it reads the

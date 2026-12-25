@@ -285,7 +285,11 @@ func build(raw *rawFile) (*Config, error) {
 		account: Account{provider: *a.provider, credential: *a.credential, actorID: *a.actorID},
 		repos:   make(map[string]Repository, len(raw.repositories)),
 	}
-	for i, r := range raw.repositories {
+	// One repository has one policy: a second alias for it could carry wider
+	// permissions than the first. Names and identities are plain ASCII here,
+	// so lower case compares them without regard to case.
+	names, ids := map[string]string{}, map[string]string{}
+	for _, r := range raw.repositories {
 		if !validAlias(r.alias) {
 			return nil, invalid("repositories", "has an alias that is not valid: "+aliasRule)
 		}
@@ -317,16 +321,14 @@ func build(raw *rawFile) (*Config, error) {
 			}
 			allow = append(allow, action)
 		}
-		// One repository has one policy: a second alias for it could carry
-		// wider permissions than the first.
-		for _, earlier := range raw.repositories[:i] {
-			if strings.EqualFold(*earlier.repository, *r.repository) {
-				return nil, invalid(field+"repository", fmt.Sprintf("is the repository that %q already configures", earlier.alias))
-			}
-			if *r.repositoryID != "" && strings.EqualFold(*earlier.repositoryID, *r.repositoryID) {
-				return nil, invalid(field+"repository_id", fmt.Sprintf("is the identity that %q already has", earlier.alias))
-			}
+		name, id := strings.ToLower(*r.repository), strings.ToLower(*r.repositoryID)
+		if earlier, ok := names[name]; ok {
+			return nil, invalid(field+"repository", fmt.Sprintf("is the repository that %q already configures", earlier))
 		}
+		if earlier, ok := ids[id]; ok && id != "" {
+			return nil, invalid(field+"repository_id", fmt.Sprintf("is the identity that %q already has", earlier))
+		}
+		names[name], ids[id] = r.alias, r.alias
 		cfg.repos[r.alias] = Repository{
 			alias:      r.alias,
 			name:       *r.repository,

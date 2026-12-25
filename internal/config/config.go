@@ -56,6 +56,9 @@ const (
 	ModeLive Mode = "live"
 )
 
+// maxSize bounds the configuration file, for the reader and for the writer.
+const maxSize = 1 << 20
+
 // The values the account section accepts.
 const (
 	ProviderBitbucketCloud = "bitbucket-cloud"

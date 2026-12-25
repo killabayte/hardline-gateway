@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 package main
 
 import (
@@ -16,6 +18,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/killabayte/hardline-gateway/internal/config"
 )
 
 // binary is the executable, built once for the tests that run it.
@@ -59,7 +63,34 @@ func read(t *testing.T, path string) string {
 	return string(data)
 }
 
+// isolate moves the default configuration of this test into a temporary
+// directory and returns its path. No test can then reach the configuration
+// of the person who runs the tests.
+func isolate(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	path, err := config.DefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(path, home) {
+		t.Fatalf("the default configuration %s is outside the test directory", path)
+	}
+	return path
+}
+
+func absent(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Errorf("%s exists, or cannot be checked: %v", path, err)
+	}
+}
+
 func TestCommandLine(t *testing.T) {
+	defaultPath := isolate(t)
+	a, b := filepath.Join(t.TempDir(), "a.json"), filepath.Join(t.TempDir(), "b.json")
 	for name, tc := range map[string]struct {
 		args   []string
 		code   int
@@ -82,6 +113,19 @@ func TestCommandLine(t *testing.T) {
 		"init: empty action":  {[]string{"init", "--repo", "trial=workspace/name", "--allow", "comment,"}, exitUsage, "", "is not an action"},
 		"mcp: unknown flag":   {[]string{"mcp", "--listen", ":80"}, exitUsage, "", "flag provided but not defined"},
 		"mcp: argument":       {[]string{"mcp", "serve"}, exitUsage, "", `unexpected argument "serve"`},
+
+		// An empty path is not the default configuration.
+		"init: empty config":       {[]string{"init", "--config", ""}, exitUsage, "", "--config needs a path"},
+		"init: empty config=":      {[]string{"init", "--config="}, exitUsage, "", "--config needs a path"},
+		"init: empty config, repo": {[]string{"init", "--config", "", "--repo", "trial=workspace/name"}, exitUsage, "", "--config needs a path"},
+		"mcp: empty config":        {[]string{"mcp", "--config", ""}, exitUsage, "", "--config needs a path"},
+
+		// A flag that is given twice does not silently lose its first value.
+		"init: config twice":              {[]string{"init", "--config", a, "--config", b}, exitUsage, "", "given more than once"},
+		"init: repo twice":                {[]string{"init", "--config", a, "--repo", "one=workspace/one", "--repo", "two=workspace/two"}, exitUsage, "", "given more than once"},
+		"init: allow twice":               {[]string{"init", "--config", a, "--repo", "trial=workspace/name", "--allow", "comment", "--allow", "approve"}, exitUsage, "", "given more than once"},
+		"init: merge, then a valid allow": {[]string{"init", "--config", a, "--repo", "trial=workspace/name", "--allow", "merge", "--allow", "approve"}, exitUsage, "", "given more than once"},
+		"mcp: config twice":               {[]string{"mcp", "--config", a, "--config", b}, exitUsage, "", "given more than once"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, stdout, stderr := command(tc.args...)
@@ -94,7 +138,133 @@ func TestCommandLine(t *testing.T) {
 			if tc.stderr == "" && stderr != "" || !strings.Contains(stderr, tc.stderr) {
 				t.Errorf("standard error = %q, want %q", stderr, tc.stderr)
 			}
+			// None of these commands creates a configuration anywhere.
+			absent(t, defaultPath)
+			absent(t, a)
+			absent(t, b)
 		})
+	}
+}
+
+func TestInitUsesTheDefaultPathWhenNoneIsGiven(t *testing.T) {
+	defaultPath := isolate(t)
+	code, stdout, stderr := command("init")
+	if code != exitOK || stderr != "" || !strings.Contains(stdout, "Created "+defaultPath) {
+		t.Fatalf("init = %d, %q, %q", code, stdout, stderr)
+	}
+	if info, err := os.Stat(defaultPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the default configuration: %v, %v", info, err)
+	}
+}
+
+// A command line that is refused must leave every configuration as it is:
+// the one it names and the default one that it might fall back to.
+func TestRefusedCommandLineChangesNothing(t *testing.T) {
+	defaultPath := isolate(t)
+	if code, _, stderr := command("init", "--repo", "main=workspace/main", "--allow", "comment"); code != exitOK {
+		t.Fatal(stderr)
+	}
+	named := configPath(t)
+	if code, _, stderr := command("init", "--config", named, "--repo", "trial=workspace/disposable-repo", "--allow", "comment"); code != exitOK {
+		t.Fatal(stderr)
+	}
+	other := configPath(t)
+	wantDefault, wantNamed := read(t, defaultPath), read(t, named)
+
+	for name, args := range map[string][]string{
+		"an action hidden by a later --allow": {"init", "--config", named, "--repo", "second=workspace/second", "--allow", "merge", "--allow", "approve"},
+		"--allow twice":                       {"init", "--config", named, "--repo", "second=workspace/second", "--allow", "comment", "--allow", "decline"},
+		"--repo twice":                        {"init", "--config", named, "--repo", "second=workspace/second", "--repo", "third=workspace/third"},
+		"--config twice":                      {"init", "--config", named, "--config", other, "--repo", "second=workspace/second"},
+		"an empty --config with --repo":       {"init", "--config", "", "--repo", "second=workspace/second", "--allow", "approve"},
+		"an empty --config":                   {"init", "--config", ""},
+		"an unknown action":                   {"init", "--config", named, "--repo", "second=workspace/second", "--allow", "merge"},
+		"mcp with an empty --config":          {"mcp", "--config", ""},
+		"mcp with --config twice":             {"mcp", "--config", named, "--config", other},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, stdout, stderr := command(args...)
+			if code != exitUsage {
+				t.Errorf("exit status = %d, want %d (%s)", code, exitUsage, stderr)
+			}
+			if stdout != "" {
+				t.Errorf("standard output = %q, want nothing", stdout)
+			}
+			if read(t, defaultPath) != wantDefault {
+				t.Error("the default configuration was changed")
+			}
+			if read(t, named) != wantNamed {
+				t.Error("the named configuration was changed")
+			}
+			absent(t, other)
+		})
+	}
+}
+
+// Separate processes that add repositories at the same moment must not lose
+// each other's work, and only one of them can take an alias.
+func TestInitFromSeveralProcesses(t *testing.T) {
+	path := configPath(t)
+	if code, _, stderr := command("init", "--config", path, "--repo", "first=workspace/first", "--allow", "comment"); code != exitOK {
+		t.Fatal(stderr)
+	}
+	const processes = 12
+	together := func(repo func(i int) string) (succeeded int, failures []string) {
+		cmds := make([]*exec.Cmd, processes)
+		errs := make([]bytes.Buffer, processes)
+		for i := range cmds {
+			cmds[i] = exec.Command(binary, "init", "--config", path, "--repo", repo(i), "--allow", "comment")
+			cmds[i].Stderr = &errs[i]
+		}
+		for _, cmd := range cmds {
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, cmd := range cmds {
+			if cmd.Wait() == nil {
+				succeeded++
+			} else {
+				failures = append(failures, errs[i].String())
+			}
+		}
+		return succeeded, failures
+	}
+	aliases := func() map[string]any {
+		var file struct {
+			Repositories map[string]any `json:"repositories"`
+		}
+		if err := json.Unmarshal([]byte(read(t, path)), &file); err != nil {
+			t.Fatal(err)
+		}
+		return file.Repositories
+	}
+
+	succeeded, failures := together(func(i int) string { return fmt.Sprintf("p%02d=workspace/p%02d", i, i) })
+	if succeeded != processes {
+		t.Errorf("%d of %d processes succeeded: %v", succeeded, processes, failures)
+	}
+	got := aliases()
+	for i := range processes {
+		if _, ok := got[fmt.Sprintf("p%02d", i)]; !ok {
+			t.Errorf("the repository p%02d of a successful process is lost", i)
+		}
+	}
+	if len(got) != processes+1 {
+		t.Errorf("the configuration has %d repositories, want %d", len(got), processes+1)
+	}
+
+	succeeded, failures = together(func(i int) string { return fmt.Sprintf("same=workspace/s%02d", i) })
+	if succeeded != 1 {
+		t.Errorf("%d processes took the alias, want exactly 1", succeeded)
+	}
+	for _, stderr := range failures {
+		if !strings.Contains(stderr, "already configured") {
+			t.Errorf("a process failed for another reason: %q", stderr)
+		}
+	}
+	if got := aliases(); len(got) != processes+2 {
+		t.Errorf("the configuration has %d repositories, want %d", len(got), processes+2)
 	}
 }
 

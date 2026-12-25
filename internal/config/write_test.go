@@ -1,13 +1,17 @@
+//go:build darwin || linux
+
 package config
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -310,6 +314,171 @@ func TestAddRepositoryRefusesAndChangesNothing(t *testing.T) {
 			t.Error("the target of the link was changed")
 		}
 	})
+}
+
+// The writer indents what it writes. A configuration that fits the limit as
+// its owner wrote it can therefore pass the limit when Hardline writes it
+// again, and that has to be found before the file is replaced.
+func TestAddRepositoryRefusesAResultThatIsTooLarge(t *testing.T) {
+	const repositories = 9000
+	var b strings.Builder
+	b.WriteString(`{"account":` + account(nil) + `,"repositories":{`)
+	for i := range repositories {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `"r%04d":{"repository":"w/r%04d","repository_id":"","mode":"live","allow":[]}`, i, i)
+	}
+	b.WriteString("}}")
+	existing := b.String()
+	if len(existing) > maxSize {
+		t.Fatalf("the starting configuration has %d bytes, more than the limit", len(existing))
+	}
+	path := private(t, existing)
+	before, err := Load(path)
+	if err != nil {
+		t.Fatalf("the starting configuration does not load: %v", err)
+	}
+	if grown, err := encode(before); err != nil || len(grown) <= maxSize {
+		t.Fatalf("written again the configuration has %d bytes (%v), which does not pass the limit", len(grown), err)
+	}
+
+	err = AddRepository(path, "one-more", "workspace/one-more", nil)
+	if err == nil || !strings.Contains(err.Error(), "larger than 1 MiB") || !strings.Contains(err.Error(), "nothing was written") {
+		t.Fatalf("AddRepository = %v, want a refusal for the size", err)
+	}
+	if read(t, path) != existing {
+		t.Error("the configuration was changed")
+	}
+	if got := perm(t, path); got != 0o600 {
+		t.Errorf("file mode = %04o, want 0600", got)
+	}
+	after, err := Load(path)
+	if err != nil {
+		t.Fatalf("the configuration no longer loads: %v", err)
+	}
+	if len(after.repos) != repositories || after.repos["r0000"].Mode() != ModeLive {
+		t.Errorf("the configuration has %d repositories, want %d", len(after.repos), repositories)
+	}
+	onlyConfig(t, filepath.Dir(path))
+}
+
+// Several additions at the same moment must all arrive, and an alias can be
+// taken once only.
+func TestAddRepositoryAtTheSameMoment(t *testing.T) {
+	existing := document(account(nil), `{"live": `+repository(map[string]string{"mode": `"live"`, "disclosure": `false`, "allow": `["decline", "comment"]`})+`}`)
+	path := private(t, existing)
+	const writers = 24
+
+	together := func(add func(i int) error) []error {
+		errs := make([]error, writers)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range writers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				errs[i] = add(i)
+			}()
+		}
+		close(start)
+		wg.Wait()
+		return errs
+	}
+
+	for i, err := range together(func(i int) error {
+		return AddRepository(path, fmt.Sprintf("r%02d", i), fmt.Sprintf("workspace/r%02d", i), []Action{ActionComment})
+	}) {
+		if err != nil {
+			t.Errorf("writer %d: %v", i, err)
+		}
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range writers {
+		alias := fmt.Sprintf("r%02d", i)
+		if r, ok := cfg.repos[alias]; !ok || r.Name() != "workspace/"+alias || r.Mode() != ModeDryRun {
+			t.Errorf("the repository %s of a successful writer is lost or wrong: %+v", alias, r)
+		}
+	}
+	if len(cfg.repos) != writers+1 {
+		t.Errorf("the configuration has %d repositories, want %d", len(cfg.repos), writers+1)
+	}
+
+	taken := 0
+	for i, err := range together(func(i int) error {
+		return AddRepository(path, "same", fmt.Sprintf("workspace/s%02d", i), []Action{ActionApprove})
+	}) {
+		switch {
+		case err == nil:
+			taken++
+		case !errors.Is(err, ErrAliasExists):
+			t.Errorf("writer %d: %v, want nil or ErrAliasExists", i, err)
+		}
+	}
+	if taken != 1 {
+		t.Errorf("%d writers took the alias, want exactly 1", taken)
+	}
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.repos) != writers+2 {
+		t.Errorf("the configuration has %d repositories, want %d", len(cfg.repos), writers+2)
+	}
+	live := cfg.repos["live"]
+	if live.Mode() != ModeLive || live.Disclosure() || !slices.Equal(live.allow, []Action{ActionDecline, ActionComment}) {
+		t.Errorf("the live repository lost its settings: %+v", live)
+	}
+	onlyConfig(t, filepath.Dir(path))
+}
+
+// The owner has to be able to read and write the file, and nobody else,
+// whatever the process would give a new file by default.
+func TestWrittenFileIgnoresTheUmask(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	for _, mask := range []int{0o277, 0o777, 0} {
+		func() {
+			old := syscall.Umask(mask)
+			defer syscall.Umask(old)
+			var err error
+			if mask == 0o277 {
+				err = Create(path)
+			} else {
+				err = AddRepository(path, fmt.Sprintf("r%03o", mask), fmt.Sprintf("workspace/r%03o", mask), nil)
+			}
+			if err != nil {
+				t.Fatalf("umask %04o: %v", mask, err)
+			}
+		}()
+		if got := perm(t, path); got != 0o600 {
+			t.Errorf("umask %04o: file mode = %04o, want 0600", mask, got)
+		}
+	}
+	onlyConfig(t, filepath.Dir(path))
+}
+
+// When the mode cannot be established, nothing is installed.
+func TestNothingIsWrittenWhenTheModeDoesNotTake(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	real := setMode
+	setMode = func(*os.File) error { return nil }
+	defer func() { setMode = real }()
+	old := syscall.Umask(0o277)
+	defer syscall.Umask(old)
+
+	err := Create(path)
+	if err == nil || !strings.Contains(err.Error(), "mode 0400 instead of 0600") {
+		t.Fatalf("Create = %v, want a refusal for the mode", err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 0 {
+		t.Errorf("the directory holds %d files, want none", len(entries))
+	}
 }
 
 // What the writer produces has to be what the loader reads, for every

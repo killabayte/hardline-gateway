@@ -84,27 +84,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func runInit(args []string, stdout, stderr io.Writer) int {
 	flags := newFlags("init", stderr)
-	configPath := flags.String("config", "", "")
-	repo := flags.String("repo", "", "")
-	allow := flags.String("allow", "", "")
+	var configPath, repo, allow once
+	flags.Var(&configPath, "config", "")
+	flags.Var(&repo, "repo", "")
+	flags.Var(&allow, "allow", "")
 	if code, ok := parse(flags, args, stderr); !ok {
 		return code
 	}
-	given := map[string]bool{}
-	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
-	if given["allow"] && !given["repo"] {
+	// Everything about the command line is settled before a configuration
+	// is read or written.
+	switch {
+	case configPath.given && configPath.value == "":
+		return usageError(stderr, "--config needs a path")
+	case allow.given && !repo.given:
 		return usageError(stderr, "--allow needs --repo")
 	}
-
 	var alias, name string
 	var actions []config.Action
-	if given["repo"] {
+	if repo.given {
 		var ok bool
-		alias, name, ok = strings.Cut(*repo, "=")
+		alias, name, ok = strings.Cut(repo.value, "=")
 		if !ok || alias == "" || name == "" {
 			return usageError(stderr, "--repo takes ALIAS=WORKSPACE/NAME")
 		}
-		for _, part := range list(*allow) {
+		for _, part := range list(allow.value) {
 			action, err := config.ParseAction(part)
 			if err != nil {
 				return usageError(stderr, "--allow: "+err.Error())
@@ -113,11 +116,11 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	path, err := configFile(*configPath)
+	path, err := configFile(configPath)
 	if err != nil {
 		return failure(stderr, err)
 	}
-	if !given["repo"] {
+	if !repo.given {
 		if err := config.Create(path); err != nil {
 			return failure(stderr, err)
 		}
@@ -146,11 +149,15 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 
 func runMCP(args []string, stderr io.Writer) int {
 	flags := newFlags("mcp", stderr)
-	configPath := flags.String("config", "", "")
+	var configPath once
+	flags.Var(&configPath, "config", "")
 	if code, ok := parse(flags, args, stderr); !ok {
 		return code
 	}
-	path, err := configFile(*configPath)
+	if configPath.given && configPath.value == "" {
+		return usageError(stderr, "--config needs a path")
+	}
+	path, err := configFile(configPath)
 	if err != nil {
 		return failure(stderr, err)
 	}
@@ -189,9 +196,30 @@ func parse(flags *flag.FlagSet, args []string, stderr io.Writer) (int, bool) {
 	return exitOK, true
 }
 
-func configFile(given string) (string, error) {
-	if given != "" {
-		return given, nil
+// once is a flag that may be given one time. With the plain flags of the
+// standard library a second value silently replaces the first, which would
+// let one --allow hide another.
+type once struct {
+	value string
+	given bool
+}
+
+func (o *once) String() string { return o.value }
+
+func (o *once) Set(value string) error {
+	if o.given {
+		return errors.New("the flag is given more than once")
+	}
+	o.value, o.given = value, true
+	return nil
+}
+
+// configFile returns the path of the configuration: the one that was given,
+// or the default when the flag is absent. An empty path never means the
+// default; the callers refuse it before they get here.
+func configFile(flag once) (string, error) {
+	if flag.given {
+		return flag.value, nil
 	}
 	return config.DefaultPath()
 }

@@ -15,3 +15,7 @@ func readPrivate(path string) ([]byte, error) {
 		Fix:     "Hardline runs on macOS and Linux.",
 	}
 }
+
+func writeTemp(string, []byte) (string, error) { return "", errUnsupported }
+
+func lockDir(string) (func(), error) { return nil, errUnsupported }
