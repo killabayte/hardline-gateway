@@ -10,7 +10,7 @@ The repository began as a design for a read-only service: several local readers,
 
 The owner's actual need is the opposite end of that line. Local agents that know how the owner reviews must be able to review a remote pull request and act under the owner's account: comment, approve, request changes, decline. Bitbucket Cloud is the first provider and must not be the last. The work has to stay simple to extend.
 
-Access to the Bitbucket API from an agent is a commodity: Atlassian and at least six community MCP servers provide it. The [research notes](../RESEARCH.md) list them. None treats a review as one accountable act.
+Access to the Bitbucket API from an agent is a commodity: Atlassian and at least six community MCP servers provide it, some with configurable restrictions on tools. The [research notes](../RESEARCH.md) list them. Among those examined, none combines delegated verdicts under the owner's rules with pinned review input, a bound publication preview and a durable record of delivery and publication.
 
 ## Decision
 
@@ -32,8 +32,8 @@ Access to the Bitbucket API from an agent is a commodity: Atlassian and at least
 
 | Alternative | Why not |
 | --- | --- |
-| Use an existing Bitbucket MCP server | It gives access, limited only by token scope. It has no review unit, no owner policy, no record of what was read, and its tools are shaped like one provider. |
-| Use revpack | Publication is reserved for a human, and it delivers no verdicts. |
+| Use an existing Bitbucket MCP server | It exposes provider operations, at best behind scopes, permission groups or an allowlist of endpoints. Those examined have no review unit with pinned input, no preview bound to the publication and no record of what was delivered, and their tools are shaped like one provider. |
+| Use revpack | It prepares review input and publishes comments, replies and summaries, guided by a human or from scripts. Its documented publication does not include the delegated verdicts needed here. |
 | Keep the daemon, socket and mirror of ADR 0001 | They serve several isolated readers on a shared host. The need is one person on their own machine. |
 | A content hash as the review identifier | A review is a session of one process. An opaque random handle is enough. The publication plan has its own digest for replay protection. |
 | A local Git mirror for the comparison | It adds an operator's duty and ties the core to Git. The forge already supplies the comparison it shows to human reviewers. |

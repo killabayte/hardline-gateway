@@ -61,8 +61,8 @@ Hardline is one local program. An agent talks to it over MCP. It talks to the fo
 | Review core | Review semantics, coverage, policy, publication order, the journal and recovery. It never sees a vendor payload. |
 | Forge adapter | One provider: its API, authentication, revision resolution, comparison semantics, anchor mapping and the translation of a draft into publication steps. |
 | Transport | The permitted HTTPS requests of one adapter and nothing else. |
-| Configuration | Which account, which repositories, which actions, which mode. Written by the owner, never by a tool. |
-| Journal | What was planned, what was sent and what the forge answered. |
+| Configuration | Which account, which repositories, which actions, which mode. Written by the owner, with the commands below or an editor. No MCP tool can change it. |
+| Journal | The planned effects, the durable intents and the known outcomes of every submission. |
 
 ## Commands
 
@@ -77,6 +77,8 @@ Hardline is one local program. An agent talks to it over MCP. It talks to the fo
 
 There is no installed service. Review input and drafts live in the memory of one MCP process and are lost when it stops. The journal is durable, private and shared between the local instances.
 
+Each MCP process bounds the number and the aggregate size of its open reviews, captured content and drafts. It refuses work beyond those limits with a diagnostic the owner can act on. A limit that prevents complete capture or delivery is reflected in coverage and prevents approval.
+
 ## A review
 
 ```text
@@ -86,7 +88,8 @@ Open → Read → Draft → Preview → Submit → Result
 * A review concerns one proposed change at one captured comparison. Its handle, `review_id`, is opaque and random. It means nothing outside the process that issued it.
 * Drafting has no remote effect. Publication applies the exact plan that was previewed.
 * A review has at most one decision. A comment-only review leaves the existing verdict unchanged. Withdrawal is an explicit decision.
-* A submitted review is terminal. Further work starts a fresh review. Hardline never moves a draft onto changed code.
+* A submitted review is terminal. It still returns its recorded submission result, and it rejects further drafting and publication. Further work starts a fresh review. Hardline never moves a draft onto changed code.
+* After a restart of the process an old `review_id` is invalid. The journal still protects against a repeated publication and still serves the owner's recovery.
 * Submitting once means one logical submission with recorded effects. It is not an exactly-once transaction. See [Publication](#publication).
 
 ## MCP tools
@@ -104,15 +107,15 @@ Eight tools. Six make the MVP.
 | `show_draft` | `review_id` | Yes |
 | `submit_review` | `review_id`, `plan_id` | Yes |
 
-* `repo` is an alias from the owner's configuration. `change` is the provider's own identifier of the proposed change, as a string. No tool accepts a URL, a host or a revision.
-* `open_review` returns the captured metadata, revisions, file inventory, coverage, capabilities, the authenticated actor and the actor's current verdict.
+* `repo` is an alias from the owner's configuration. `change` is the provider's own identifier of the proposed change, as a string. No tool lets the agent select a network destination, supply a repository URL or choose a revision.
+* `open_review` returns the `review_id`, the captured metadata, revisions, the file inventory with a `file_id` for each file, coverage, capabilities, the authenticated actor and the actor's current verdict.
 * `read_patch` returns patch content and opaque anchor IDs. An agent can anchor a comment only to an anchor it received.
 * `read_file` reads the pinned source revision and nothing else.
 * `list_threads` returns the captured discussion, its resolution state and the identifiers usable for replies.
 * `set_draft` replaces the whole draft. A draft comment has a `body` and at most one of `anchor_id` and `reply_to`. With neither it is a general comment.
 * `decision` is `keep`, `approve`, `request_changes`, `withdraw_approval`, `withdraw_request_changes` or `decline`. The MVP implements `keep` and `approve`.
 * `show_draft` returns the exact rendered content, destinations, ordered effects, actor, mode, coverage warnings, the policy result and a `plan_id`.
-* `submit_review` takes the `plan_id` and nothing else: no content, flags or overrides.
+* `submit_review` accepts exactly `review_id` and `plan_id`. It accepts no content, flags or overrides.
 
 New review operations arrive as typed parts of the draft. There will not be one tool per endpoint.
 
@@ -128,7 +131,7 @@ An approval needs the complete inventory of changed files, complete supported pa
 
 Hardline can establish delivery. It cannot establish comprehension.
 
-Capture refuses to start a review when a full, immutable revision identity or a consistent comparison cannot be established. An abbreviated revision is acceptable only as input to an unambiguous resolution. A change that moves during capture is refused.
+Capture refuses to start a review when a full, immutable revision identity or a consistent comparison cannot be established. An abbreviated revision is acceptable only as input to an unambiguous resolution. A change that moves during capture is refused. Capture compares the inventory of changed files against the patch evidence it obtained and reports every detected omission explicitly.
 
 The first release handles a proposed change whose source and destination are the same configured repository. A source in another repository is refused at capture with a typed reason.
 
@@ -184,14 +187,14 @@ An approval, a request for changes and a decline need a visible summary. On Bitb
 
 ## Publication
 
-`show_draft` asks the adapter to plan the draft, checks every planned effect against the policy and returns the preview with its `plan_id`. The `plan_id` binds the actor, provider, repository, proposed change, pinned revisions, expected personal verdict, rendered effects, their order, the mode and the effective policy. An agent cannot preview one text and submit another under the same identifier.
+`show_draft` asks the adapter to plan the draft. The core verifies that the plan represents exactly the requested effects, validates every effect against policy and returns the rendered preview with its `plan_id`. The `plan_id` is a deterministic digest of the actor, provider, repository, proposed change, complete pin, expected personal verdict, rendered effects and their order, mode and effective policy. Replacing the draft invalidates its outstanding preview. An agent cannot preview one text and submit another under the same identifier.
 
 `submit_review` then follows this protocol.
 
 1. Take a local cross-process lock for the account, repository and proposed change.
 2. Check the journal for an earlier submission of this plan and for an unresolved operation. On a replay return the recorded result. While an earlier outcome is uncertain, publish nothing.
-3. Reload the policy. Verify the preview binding, the authenticated identity, the repository identity, the open state, the author, the source and destination revisions, the target branch and the expected personal verdict. Refuse stale input before sending anything.
-4. For an approval, verify coverage and refresh the discussion. If material discussion changed since capture, require a fresh review.
+3. Reload the policy. Verify the preview binding, the authenticated identity, the repository identity, the open state, the author, the expected personal verdict and the complete pin: the source and destination revisions, the target branch, the comparison semantics and the effective comparison base when it is available. Refuse stale input before sending anything.
+4. For an approval, verify coverage and refresh the discussion. If material discussion changed since capture, require a fresh review. The confirmed comments of this same submission, such as its summary, are not such a change: later checks tell them apart from what others wrote meanwhile.
 5. In dry-run mode, record the simulation and return without entering the write transport.
 6. For every planned step: recheck the change immediately before the write, durably record the intent, send once, durably record the outcome and the remote identifiers. Stop on failure or uncertainty.
 7. Publish comments before the verdict. Revalidate immediately before the verdict.
@@ -203,14 +206,14 @@ The journal records one of four outcomes for each step.
 | --- | --- |
 | `confirmed` | The provider confirmed the effect. |
 | `rejected` | The provider definitely refused the operation. |
-| `unknown` | The operation may have succeeded. This includes a crash after the durable intent and before a durable result. |
+| `unknown` | The operation may have succeeded: the gateway cannot establish whether the request was sent or accepted. This includes a crash after the durable intent and before a durable result. |
 | `not_attempted` | No request was sent for this step. |
 
-A timeout after sending a comment is `unknown`. That write is never retried automatically, and a repeated submission does not send it again. The owner inspects the forge and records the outcome with `hardline reconcile`. A fresh review can then finish the remaining work.
+A timeout after sending a comment is `unknown`. That write is never retried automatically, and a repeated submission does not send it again. The owner inspects the forge and records the outcome with `hardline reconcile`. An operation whose outcome still cannot be established stays unresolved. A fresh review can then finish the remaining work.
 
 Hardline never withdraws a verdict on its own after it detects a race. A compensating request could remove something the owner did meanwhile through another client, and it cannot undo a merge. A detected race or a failed verification is prominent in the result and in the journal, with the observed revisions, the confirmed effects and the recovery action to take.
 
-The journal holds the published text, the revisions, the step outcomes and the remote identifiers. It never holds the credential or source code.
+The private journal records the plan identifier, actor, repository and change identities, reviewed pin, coverage at submission, mode, planned effects and rendered text, step outcomes, remote identifiers and verification result. It never stores the credential or copies of the captured patches and source files. Published text may itself contain quoted source code.
 
 ### The guarantee
 
@@ -219,20 +222,24 @@ The journal holds the published text, the revisions, the step outcomes and the r
 ## Credential and egress
 
 * The credential is the owner's personal API token. It is stored in the macOS Keychain by default. An environment-variable backend, selected explicitly, serves development and other operating systems. The token never appears in the configuration, command arguments, review state, tool output or logs.
-* The authenticated account and each configured repository are bound by their stable remote identities. The bindings are resolved during setup and verified before publication.
+* The authenticated account and each configured repository are bound by their stable remote identities. The bindings are resolved during setup and verified before publication. The configured identity governs reads as well: a renamed or reassigned `workspace/repository` name never causes another repository's code to be delivered to an agent.
 * The transport has a fixed HTTPS origin and typed request paths. It validates the method, destination, repository and the operation's body.
 * A write never follows a redirect. On reads, a redirect or a pagination link is validated against the same origin, the same repository and the permitted endpoint shapes before a new request goes out.
 * Provider URLs, paths, descriptions, source code and comments are untrusted input.
 * Diagnostic output is redacted.
 
-The token for Bitbucket Cloud needs four scopes. The last one also permits merging and creating pull requests, which the transport cannot send.
+The token for Bitbucket Cloud needs four scopes. A verdict needs the two pull request scopes together. That pair also permits merging, creating and updating pull requests, which the transport cannot send.
 
 | Scope | Purpose |
 | --- | --- |
 | `read:user:bitbucket` | Verify the authenticated account. |
 | `read:repository:bitbucket` | Resolve revisions and read repository-level comparison resources. |
 | `read:pullrequest:bitbucket` | Read the proposed change and its discussion, and publish comments. |
-| `write:pullrequest:bitbucket` | Publish the verdict. |
+| `write:pullrequest:bitbucket` | Together with the read scope above: approve, request changes, decline and withdraw. |
+
+## Skill and profile
+
+The portable `hardline-review` skill defines the review procedure. The owner's private `REVIEWER.md` defines blocking defects, nonblocking findings, matters to ignore, evidence required for approval, and the tone and explanation of verdicts. The repository ships a short example profile. The owner's personal profile stays outside the repository. Several clients can use different profiles with the same gateway.
 
 ## Limits of the trust boundary
 
@@ -285,7 +292,7 @@ type QueueSource interface {
 
 * `Compare` and `Threads` own the provider's pagination. The core receives explicit coverage and pages the captured content to the agent on its own terms.
 * `Plan` does no network or filesystem I/O. It returns steps for all requested effects or refuses with a typed reason. `Send` executes exactly one step. Neither accepts an arbitrary HTTP request.
-* An adapter declares an unsupported operation. `File` and `QueueSource` arrive with the issues that need them.
+* The adapter implements `File` from the start and returns a typed unsupported-operation error until source context is implemented in issue 12. It implements the optional `QueueSource` interface when queue discovery is added in issue 13.
 * The core deals in repositories, proposed changes, revisions and patches. It has no Git-specific revision algorithm, and the first release needs no local checkout. An adapter may use one internally later.
 
 Capabilities describe what an operation guarantees. Three properties are independent:
@@ -315,7 +322,7 @@ A fake that implements the interface cannot prove that a real adapter obeys it. 
 
 ## Extending
 
-**Add a forge.** Write one package that implements `Forge` and its restricted transport. Record sanitized fixtures of the provider's responses. Pass the adapter contract tests. Add the provider's name to the configuration. The core, the tools and the skill do not change.
+**Add a forge.** Implement the adapter and its restricted transport, wire it into configuration and startup, and pass the shared contract tests on sanitized recordings of the provider's responses. Reuse the existing core, tools and skill wherever the provider's actual guarantees fit the contract. Revisit the boundary only when integration evidence requires it.
 
 **Add a review operation.** Define it as a typed part of the draft. Give it a permission name in the policy. Teach `Plan` to turn it into a `Step` and `Send` to return its receipt, so that the preview and the journal show it. An adapter that cannot do it refuses with a typed reason. The list of tools does not grow.
 

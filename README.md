@@ -1,8 +1,10 @@
-# Hardline
+# Hardline Gateway
 
 **Code review on your behalf.**
 
 Hardline lets a local agent review a proposed change and act on your behalf, within rules you set, while keeping a record of what it reviewed and what it published.
+
+The repository is `hardline-gateway`. The product is called Hardline for short, and its command is `hardline`.
 
 **Status** · Design. There is no executable yet. The [roadmap](docs/ROADMAP.md) lists the work, Bitbucket Cloud first.
 
@@ -20,8 +22,9 @@ You determine the reviewing style, in a profile of your own. Hardline determines
 2. Your agent opens a review of a pull request and reads the patches and the discussion through Hardline.
 3. The agent drafts comments and a decision. Nothing is published.
 4. The agent asks for a preview: the exact text, where it goes, in which order, and whether your rules permit it.
-5. The agent submits that preview by its identifier. It cannot add anything at this point.
-6. Hardline publishes the comments, then the verdict, and records every step in the journal.
+5. The agent submits the preview using its review and plan identifiers. It cannot add anything at this point.
+6. In dry-run, Hardline records a simulation and changes nothing on the forge. To publish, you explicitly enable live mode for that repository and the agent starts a fresh review with a fresh preview.
+7. On an authorized live submission, Hardline publishes the comments, then the verdict, and records the outcome of every step.
 
 ## What an agent can do in your name
 
