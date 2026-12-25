@@ -6,7 +6,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,9 +71,10 @@ const (
 // Config is a loaded policy. Its data is reachable only through its methods,
 // so a caller can neither skip a lookup nor change what was loaded.
 type Config struct {
-	path    string
-	account Account
-	repos   map[string]Repository
+	path     string
+	location string
+	account  Account
+	repos    map[string]Repository
 }
 
 // Account describes the account that Hardline acts for.
@@ -127,8 +130,14 @@ func (r Repository) Permits(a Action) error {
 	return &NotPermittedError{Alias: r.alias, Action: a}
 }
 
-// Path returns the file the configuration was loaded from.
+// Path returns the file the configuration was loaded from, as the path was
+// given.
 func (c *Config) Path() string { return c.path }
+
+// Location returns the one name of the file that the configuration was
+// loaded from, see the function Location. The content was read at this
+// name, and the stored credential belongs to it.
+func (c *Config) Location() string { return c.location }
 
 // Account returns the configured account.
 func (c *Config) Account() Account { return c.account }
@@ -152,6 +161,43 @@ func (c *Config) Repository(alias string) (Repository, error) {
 	return r, nil
 }
 
+// Repositories returns every configured repository, bound or not, in the
+// order of the aliases. It serves the owner's commands, which bind and check
+// them. It grants no access: an agent's request goes through Repository.
+func (c *Config) Repositories() []Repository {
+	out := make([]Repository, 0, len(c.repos))
+	for _, alias := range slices.Sorted(maps.Keys(c.repos)) {
+		out = append(out, c.repos[alias])
+	}
+	return out
+}
+
+// Location returns the one name of the configuration file at path: absolute,
+// with every symbolic link in its directory resolved and, where the volume
+// takes two spellings for one name, in the spelling that the volume stores.
+// The directory has to exist.
+//
+// Two spellings of one file have one location, and the stored credential
+// belongs to it. A configuration that is moved is another location.
+func Location(path string) (string, error) {
+	dir, base := filepath.Split(path)
+	if base == "" || base == "." || base == ".." {
+		return "", errors.New("the path of the configuration does not name a file")
+	}
+	if dir == "" {
+		dir = "."
+	}
+	real, err := realDirectory(dir)
+	if err != nil {
+		return "", errors.New("cannot resolve the directory of the configuration")
+	}
+	name, err := realName(real, base)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(real, name), nil
+}
+
 // DefaultPath returns the place of the configuration when no path is given:
 // hardline/config.json in the user's configuration directory.
 func DefaultPath() (string, error) {
@@ -165,14 +211,25 @@ func DefaultPath() (string, error) {
 // Load reads the configuration at path. The file has to be private and
 // strictly valid. Nothing is loaded from a file that fails a check.
 func Load(path string) (*Config, error) {
-	data, err := readPrivate(path)
+	// The file is read at its location, so that the content and the place
+	// it is said to come from are those of one file, also when a symbolic
+	// link on the way changes at this moment.
+	location, lerr := Location(path)
+	target := path
+	if lerr == nil {
+		target = location
+	}
+	data, err := readPrivate(target)
 	if err != nil {
-		return nil, err
+		return nil, at(err, path)
+	}
+	if lerr != nil {
+		return nil, &LoadError{Path: path, Problem: "cannot be located (" + lerr.Error() + ")"}
 	}
 	cfg, err := decode(data)
 	if err != nil {
 		return nil, at(err, path)
 	}
-	cfg.path = path
+	cfg.path, cfg.location = path, location
 	return cfg, nil
 }

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -13,17 +12,6 @@ func grant(t *testing.T, path, entry string) {
 	t.Helper()
 	if out, err := exec.Command("/bin/chmod", "+a", entry, path).CombinedOutput(); err != nil {
 		t.Fatalf("chmod +a %q: %v: %s", entry, err, out)
-	}
-}
-
-func holdsNothing(t *testing.T, dir string) {
-	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		t.Errorf("the directory holds %s, want nothing", e.Name())
 	}
 }
 
@@ -94,7 +82,7 @@ func TestNothingIsWrittenWhereNewFilesInheritAccess(t *testing.T) {
 	t.Run("add to an existing configuration", func(t *testing.T) {
 		// The configuration was written before the directory got its entry,
 		// so the file itself is private. Its replacement would not be.
-		content := trial(map[string]string{"mode": `"live"`})
+		content := unbound()
 		path := private(t, content)
 		dir := filepath.Dir(path)
 		grant(t, dir, inherited)

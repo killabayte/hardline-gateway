@@ -7,19 +7,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/killabayte/hardline-gateway/internal/bitbucket"
 	"github.com/killabayte/hardline-gateway/internal/config"
+	"github.com/killabayte/hardline-gateway/internal/credential"
 )
 
 // binary is the executable, built once for the tests that run it.
@@ -42,11 +47,26 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// command runs one command in this process.
+// command runs one command in this process, without a network and without
+// a Keychain. A test that needs them brings its own stand-ins.
 func command(args ...string) (code int, stdout, stderr string) {
 	var out, errs bytes.Buffer
-	code = run(args, &out, &errs)
+	p := &program{stdin: strings.NewReader(""), stdout: &out, stderr: &errs, network: offline, keychain: noKeychain}
+	code = p.run(args)
 	return code, out.String(), errs.String()
+}
+
+// offlineDials counts the connections that a command without a network
+// tried to open.
+var offlineDials atomic.Int32
+
+var offline = bitbucket.Network{Dial: func(context.Context, string, string) (net.Conn, error) {
+	offlineDials.Add(1)
+	return nil, errors.New("this test has no network")
+}}
+
+func noKeychain(string) (credential.Vault, error) {
+	return nil, errors.New("this test has no Keychain")
 }
 
 func configPath(t *testing.T) string {
@@ -98,7 +118,7 @@ func TestCommandLine(t *testing.T) {
 		stderr string // a part of standard error, or "" for none at all
 	}{
 		"no command":          {nil, exitUsage, "", "Usage:"},
-		"unknown command":     {[]string{"merge"}, exitUsage, "", `unknown command "merge"`},
+		"unknown command":     {[]string{"merge"}, exitUsage, "", "there is no such command"},
 		"help":                {[]string{"help"}, exitOK, "Usage:", ""},
 		"help as a flag":      {[]string{"--help"}, exitOK, "Usage:", ""},
 		"help with more":      {[]string{"help", "init"}, exitUsage, "", "takes no arguments"},

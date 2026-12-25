@@ -6,7 +6,7 @@ Hardline lets a local agent review a proposed change and act on your behalf, wit
 
 The repository is `hardline-gateway`. The product is called Hardline for short, and its command is `hardline`.
 
-**Status** · Early development. The executable builds, keeps the private configuration and answers an MCP client. It has no review tools yet and cannot bind your account to the forge, so it grants no access to any repository. The [roadmap](docs/ROADMAP.md) lists the work, Bitbucket Cloud first.
+**Status** · Early development. The executable keeps the private configuration, stores your Bitbucket API token, binds your account and your repositories to their identities on Bitbucket Cloud and checks all of that. It has no review tools yet, so an agent can do nothing through it. Its requests to Bitbucket are tested against a local stand-in and have not been tried with a real token yet. The [roadmap](docs/ROADMAP.md) lists the work, Bitbucket Cloud first.
 
 ## What it is
 
@@ -53,11 +53,35 @@ Hardline needs Go 1.27 or later and runs on macOS and Linux.
 ```sh
 go build ./cmd/hardline
 ./hardline init --repo trial=WORKSPACE/NAME --allow comment,approve
+./hardline auth
+./hardline doctor
 ```
+
+On Linux there is no Keychain. After `init` and before the first `auth`, select the `env` store as described under [The token](#the-token).
 
 `init` writes the private configuration to `hardline/config.json` in your user configuration directory, or to the path you give with `--config`. A repository it adds starts in dry-run with disclosure on. No command sets live mode: you enable it for a repository by editing the file.
 
-`hardline mcp` is the command an MCP client starts. It refuses to start on a configuration that is invalid or open to other users. Today it offers no tools. Binding the account and the repositories to their remote identities is the next step of the roadmap, and until it exists every access is denied.
+A configuration that you name with `--config` needs the same `--config` on every command, also on a command that a message tells you to run. The stored token belongs to the place of its configuration.
+
+`auth` asks for your Bitbucket API token at a prompt that does not show it, or reads one line from standard input. The token is never an argument, and Hardline never writes it to the configuration or to its output. Before anything is stored, Bitbucket has to accept the token. Then `auth` stores it and records the identity of your account and of each repository that has none yet. A repository that cannot be read stays without an identity, and `auth` says so.
+
+A later `auth` replaces the stored token and binds what is still unbound. It does not ask Bitbucket about a repository that is bound already, so it does not show that such a repository is still readable or still the same one. `doctor` does.
+
+`doctor` checks the configuration, the token, the account and every repository, bound earlier or not. It reads only. It compares what Bitbucket says with the recorded identities, so it reports a token of another account and a name that now leads to another repository.
+
+`hardline mcp` is the command an MCP client starts. It refuses to start on a configuration that is invalid or open to other users. Today it offers no tools.
+
+### The token
+
+Create an API token with scopes in your Atlassian account, for Bitbucket, with `read:user:bitbucket`, `read:repository:bitbucket`, `read:pullrequest:bitbucket` and `write:pullrequest:bitbucket`. Hardline sends it to `https://api.bitbucket.org` and nowhere else, follows no redirect and uses no proxy, whatever the environment says.
+
+On macOS the token is kept in the Keychain, one item for each configuration file. The item belongs to the location of the file, so a configuration that you move needs `hardline auth` again. Hardline reads only an item that it stored itself. Any program that runs under your account can ask the Keychain for the item, as it can read the configuration: Hardline controls what an agent does through it and is not a sandbox.
+
+On Linux, or when you prefer it, write `"credential": "env"` in the configuration and give the token in the environment variable `HARDLINE_BITBUCKET_TOKEN`. With this store `auth` asks for nothing and stores nothing: it has Bitbucket verify the token that the variable holds and records the identities that are missing. Every command needs the variable. Hardline uses the one store that the configuration names and never falls back to the other.
+
+### Identities and live mode
+
+A binding always starts in dry-run. A repository in live mode needs an identity of its own and a bound account, and a configuration that says otherwise is refused as a whole. To bind another account or another repository, write `""` for the identity and `"dry-run"` for the mode, then run `hardline auth`.
 
 ## Documents
 

@@ -94,6 +94,31 @@ func (e *NotPermittedError) Error() string {
 	return fmt.Sprintf("repository %q does not permit %q", e.Alias, string(e.Action))
 }
 
+// IdentityMismatchError reports that the forge gave another identity than the
+// one the configuration is bound to. A binding is never replaced: the owner
+// clears it in the file to bind anew.
+type IdentityMismatchError struct {
+	// Alias is empty when the account itself does not match.
+	Alias string
+}
+
+func (e *IdentityMismatchError) Error() string {
+	if e.Alias == "" {
+		return "the configuration is bound to another account"
+	}
+	return fmt.Sprintf("repository %q is bound to another identity", e.Alias)
+}
+
+// ErrChanged reports that the configuration is no longer the one that a
+// command checked against the forge. What the command found belongs to the
+// earlier configuration and is not recorded in the present one.
+var ErrChanged = errors.New("the configuration changed while the command was working")
+
+// ErrUnverified reports that the configuration was written and that reading
+// it back failed. The new configuration is in place all the same: a command
+// that gets this error has changed the file.
+var ErrUnverified = errors.New("the configuration was written, but it could not be read back")
+
 // ErrExists reports that a configuration is already there. It is never
 // replaced by a new one.
 var ErrExists = errors.New("the configuration already exists and was left unchanged")

@@ -309,6 +309,13 @@ func build(raw *rawFile) (*Config, error) {
 			return nil, invalid(field+"mode", `must be "dry-run" or "live"`)
 		case r.allow == nil:
 			return nil, invalid(field+"allow", "is required; write [] to permit nothing")
+		// An identity is always bound in dry-run. Without this rule the owner
+		// could clear an identity, and the next binding would hand the live
+		// permissions to whatever account or repository it finds.
+		case Mode(*r.mode) == ModeLive && *a.actorID == "":
+			return nil, invalid(field+"mode", `must be "dry-run" while the account is not bound: a new binding never starts live`)
+		case Mode(*r.mode) == ModeLive && *r.repositoryID == "":
+			return nil, invalid(field+"mode", `must be "dry-run" while the repository is not bound: a new binding never starts live`)
 		}
 		allow := make([]Action, 0, len(*r.allow))
 		for n, name := range *r.allow {
