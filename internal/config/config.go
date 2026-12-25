@@ -6,7 +6,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,6 +152,47 @@ func (c *Config) Repository(alias string) (Repository, error) {
 		return Repository{}, &NotBoundError{Alias: alias}
 	}
 	return r, nil
+}
+
+// Repositories returns every configured repository, bound or not, in the
+// order of the aliases. It serves the owner's commands, which bind and check
+// them. It grants no access: an agent's request goes through Repository.
+func (c *Config) Repositories() []Repository {
+	out := make([]Repository, 0, len(c.repos))
+	for _, alias := range slices.Sorted(maps.Keys(c.repos)) {
+		out = append(out, c.repos[alias])
+	}
+	return out
+}
+
+// Location returns the one name of the configuration file at path: absolute
+// and with every symbolic link in its directory resolved. The directory has
+// to exist.
+//
+// Two spellings of one file have one location, and the stored credential
+// belongs to it. A configuration that is moved is another location.
+func Location(path string) (string, error) {
+	dir, base := filepath.Split(path)
+	if base == "" || base == "." || base == ".." {
+		return "", errors.New("the path of the configuration does not name a file")
+	}
+	if dir == "" {
+		dir = "."
+	}
+	if !filepath.IsAbs(dir) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", errors.New("cannot find the current directory")
+		}
+		// Joined as text: the filesystem has to resolve the path, since
+		// cleaning it first would take "link/.." away.
+		dir = wd + string(filepath.Separator) + dir
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", errors.New("cannot resolve the directory of the configuration")
+	}
+	return filepath.Join(real, base), nil
 }
 
 // DefaultPath returns the place of the configuration when no path is given:

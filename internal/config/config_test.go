@@ -66,6 +66,14 @@ func trial(changes map[string]string) string {
 	return document(account(nil), `{"trial": `+repository(changes)+`}`)
 }
 
+// unbound is a configuration as hardline init leaves it: one repository, and
+// neither the account nor the repository has a remote identity yet.
+func unbound() string {
+	return document(
+		account(map[string]string{"actor_id": `""`}),
+		`{"trial": `+repository(map[string]string{"repository_id": `""`})+`}`)
+}
+
 // private writes content to a new private file and returns its path.
 func private(t *testing.T, content string) string {
 	t.Helper()
@@ -246,6 +254,8 @@ func TestLoadRejects(t *testing.T) {
 
 		// One repository, one policy.
 		{"one repository under two aliases", document(account(nil), `{"one": `+repository(map[string]string{"repository_id": `""`})+`, "two": `+repository(map[string]string{"repository": `"Workspace/Disposable-Repo"`, "repository_id": `""`})+`}`), "repositories.two.repository", `"one" already configures`},
+		{"live without an account identity", document(account(map[string]string{"actor_id": `""`}), `{"trial": `+repository(map[string]string{"mode": `"live"`})+`}`), "repositories.trial.mode", `must be "dry-run" while the account is not bound`},
+		{"live without a repository identity", trial(map[string]string{"mode": `"live"`, "repository_id": `""`}), "repositories.trial.mode", `must be "dry-run" while the repository is not bound`},
 		{"one identity under two aliases", document(account(nil), `{"one": `+repository(nil)+`, "two": `+repository(map[string]string{"repository": `"workspace/other"`})+`}`), "repositories.two.repository_id", `"one" already has`},
 	}
 	for _, tc := range cases {

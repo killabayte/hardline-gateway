@@ -162,6 +162,7 @@ One private, strict JSON file. No policy language.
 | --- | --- |
 | Unconfigured repository | Denied, including reads. |
 | Newly configured repository | `dry-run`. Live mode needs an explicit local change of the configuration. |
+| Identities | An identity is recorded only for the configuration it was verified for, and never replaced. A binding starts in `dry-run`: a repository in live mode without a bound account and an identity of its own makes the configuration invalid. |
 | Actions | Explicit permissions per repository. Every effect of a plan must be permitted. |
 | The owner's own change | Readable. All publication is refused. |
 | Existing personal verdict | Never replaced implicitly. Changing it needs an explicit withdrawal first. |
@@ -222,8 +223,9 @@ The private journal records the plan identifier, actor, repository and change id
 ## Credential and egress
 
 * The credential is the owner's personal API token. It is stored in the macOS Keychain by default. An environment-variable backend, selected explicitly, serves development and other operating systems. The token never appears in the configuration, command arguments, review state, tool output or logs.
+* The token is sent as a Bearer token, so no email address is kept. The Keychain item belongs to one configuration file: its name carries a digest of the file's resolved location, and two configurations never share a token. Only the store that the configuration selects is consulted.
 * The authenticated account and each configured repository are bound by their stable remote identities. The bindings are resolved during setup and verified before publication. The configured identity governs reads as well: a renamed or reassigned `workspace/repository` name never causes another repository's code to be delivered to an agent.
-* The transport has a fixed HTTPS origin and typed request paths. It validates the method, destination, repository and the operation's body.
+* The transport has a fixed HTTPS origin and typed request paths. It validates the method, destination, repository and the operation's body. It uses no proxy, whatever the environment says.
 * A write never follows a redirect. On reads, a redirect or a pagination link is validated against the same origin, the same repository and the permitted endpoint shapes before a new request goes out.
 * Provider URLs, paths, descriptions, source code and comments are untrusted input.
 * Diagnostic output is redacted.

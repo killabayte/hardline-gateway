@@ -34,6 +34,17 @@ func read(t *testing.T, path string) string {
 	return string(data)
 }
 
+func holdsNothing(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		t.Errorf("the directory holds %s, want nothing", e.Name())
+	}
+}
+
 // onlyConfig fails the test when the directory holds anything but the
 // configuration, such as a temporary file left behind.
 func onlyConfig(t *testing.T, dir string) {
@@ -218,7 +229,8 @@ func TestAddRepositoryKeepsEverythingElse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := AddRepository(path, "trial", "workspace/new", []Action{ActionComment}); err != nil {
+	const id = "{99999999-8888-7777-6666-555555555555}"
+	if err := AddBoundRepository(before, "trial", "workspace/new", strings.ToUpper(id), []Action{ActionComment}); err != nil {
 		t.Fatal(err)
 	}
 	if got := perm(t, path); got != 0o600 {
@@ -245,13 +257,13 @@ func TestAddRepositoryKeepsEverythingElse(t *testing.T) {
 	if live := after.repos["live"]; live.Mode() != ModeLive || live.Disclosure() {
 		t.Errorf("the live repository lost its settings: %+v", live)
 	}
-	if added := after.repos["trial"]; added.Mode() != ModeDryRun || !added.Disclosure() || added.ID() != "" {
+	if added := after.repos["trial"]; added.Mode() != ModeDryRun || !added.Disclosure() || added.ID() != id {
 		t.Errorf("the added repository = %+v", added)
 	}
 }
 
 func TestAddRepositoryRefusesAndChangesNothing(t *testing.T) {
-	valid := trial(map[string]string{"mode": `"live"`})
+	valid := unbound()
 	for name, tc := range map[string]struct {
 		existing string
 		alias    string
@@ -323,12 +335,12 @@ func TestAddRepositoryRefusesAndChangesNothing(t *testing.T) {
 func TestAddRepositoryRefusesAResultThatIsTooLarge(t *testing.T) {
 	const repositories = 9000
 	var b strings.Builder
-	b.WriteString(`{"account":` + account(nil) + `,"repositories":{`)
+	b.WriteString(`{"account":` + account(map[string]string{"actor_id": `""`}) + `,"repositories":{`)
 	for i := range repositories {
 		if i > 0 {
 			b.WriteString(",")
 		}
-		fmt.Fprintf(&b, `"r%04d":{"repository":"w/r%04d","repository_id":"","mode":"live","allow":[]}`, i, i)
+		fmt.Fprintf(&b, `"r%04d":{"repository":"w/r%04d","repository_id":"","mode":"dry-run","allow":["decline"]}`, i, i)
 	}
 	b.WriteString("}}")
 	existing := b.String()
@@ -358,7 +370,7 @@ func TestAddRepositoryRefusesAResultThatIsTooLarge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the configuration no longer loads: %v", err)
 	}
-	if len(after.repos) != repositories || after.repos["r0000"].Mode() != ModeLive {
+	if len(after.repos) != repositories || after.repos["r0000"].Permits(ActionDecline) != nil {
 		t.Errorf("the configuration has %d repositories, want %d", len(after.repos), repositories)
 	}
 	onlyConfig(t, filepath.Dir(path))
@@ -367,7 +379,8 @@ func TestAddRepositoryRefusesAResultThatIsTooLarge(t *testing.T) {
 // Several additions at the same moment must all arrive, and an alias can be
 // taken once only.
 func TestAddRepositoryAtTheSameMoment(t *testing.T) {
-	existing := document(account(nil), `{"live": `+repository(map[string]string{"mode": `"live"`, "disclosure": `false`, "allow": `["decline", "comment"]`})+`}`)
+	existing := document(account(map[string]string{"actor_id": `""`}),
+		`{"live": `+repository(map[string]string{"repository_id": `""`, "disclosure": `false`, "allow": `["decline", "comment"]`})+`}`)
 	path := private(t, existing)
 	const writers = 24
 
@@ -430,9 +443,9 @@ func TestAddRepositoryAtTheSameMoment(t *testing.T) {
 	if len(cfg.repos) != writers+2 {
 		t.Errorf("the configuration has %d repositories, want %d", len(cfg.repos), writers+2)
 	}
-	live := cfg.repos["live"]
-	if live.Mode() != ModeLive || live.Disclosure() || !slices.Equal(live.allow, []Action{ActionDecline, ActionComment}) {
-		t.Errorf("the live repository lost its settings: %+v", live)
+	first := cfg.repos["live"]
+	if first.Disclosure() || !slices.Equal(first.allow, []Action{ActionDecline, ActionComment}) {
+		t.Errorf("the repository that was there lost its settings: %+v", first)
 	}
 	onlyConfig(t, filepath.Dir(path))
 }

@@ -8,12 +8,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 
+	"github.com/killabayte/hardline-gateway/internal/bitbucket"
 	"github.com/killabayte/hardline-gateway/internal/config"
+	"github.com/killabayte/hardline-gateway/internal/credential"
 	"github.com/killabayte/hardline-gateway/internal/mcpserver"
 )
 
@@ -31,6 +34,8 @@ const usage = `Hardline: code review on your behalf.
 Usage:
   hardline init [--config PATH]
   hardline init [--config PATH] --repo ALIAS=WORKSPACE/NAME [--allow ACTIONS]
+  hardline auth [--config PATH]
+  hardline doctor [--config PATH]
   hardline mcp [--config PATH]
   hardline version
   hardline help
@@ -38,6 +43,12 @@ Usage:
 Commands:
   init     Create the private configuration. With --repo, add one repository
            to it, in dry-run mode, permitting the comma-separated ACTIONS.
+  auth     Take your Bitbucket API token, check it with Bitbucket, store it
+           and bind the account and the repositories to their identities.
+           The token is typed at a prompt or read from standard input. It
+           is never an argument.
+  doctor   Check the configuration, the token, the account and every
+           repository. It reads only and changes nothing.
   mcp      Serve the Model Context Protocol on standard input and output.
            An MCP client starts this command.
   version  Print the version.
@@ -51,13 +62,28 @@ configuration directory. No command sets live mode: you enable it for a
 repository by editing the configuration.
 `
 
+// program is one run of the command: its streams, and how it reaches the
+// forge and the Keychain.
+//
+// A release reaches the real network and the real Keychain. The two fields
+// are there for tests, which put a local stand-in behind them. No argument,
+// environment variable or configuration value sets them.
+type program struct {
+	stdin          io.Reader
+	stdout, stderr io.Writer
+	network        bitbucket.Network
+	keychain       func(location string) (credential.Vault, error)
+}
+
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	p := &program{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, keychain: credential.Keychain}
+	os.Exit(p.run(os.Args[1:]))
 }
 
 // run executes one command and returns the exit status. In the mcp command
 // standard output carries the protocol, so run itself never writes to it there.
-func run(args []string, stdout, stderr io.Writer) int {
+func (p *program) run(args []string) int {
+	stdout, stderr := p.stdout, p.stderr
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return exitUsage
@@ -65,7 +91,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	command, rest := args[0], args[1:]
 	switch command {
 	case "init":
-		return runInit(rest, stdout, stderr)
+		return p.runInit(rest)
+	case "auth":
+		return p.runAuth(rest)
+	case "doctor":
+		return p.runDoctor(rest)
 	case "mcp":
 		return runMCP(rest, stderr)
 	case "version", "help", "-h", "--help":
@@ -82,7 +112,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return usageError(stderr, fmt.Sprintf("unknown command %q", command))
 }
 
-func runInit(args []string, stdout, stderr io.Writer) int {
+func (p *program) runInit(args []string) int {
+	stdout, stderr := p.stdout, p.stderr
 	flags := newFlags("init", stderr)
 	var configPath, repo, allow once
 	flags.Var(&configPath, "config", "")
@@ -129,8 +160,26 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "Add one with: hardline init --repo ALIAS=WORKSPACE/NAME --allow comment,approve")
 		return exitOK
 	}
-	if err := config.AddRepository(path, alias, name, actions); err != nil {
+
+	// Without a bound account the repository comes in without an identity,
+	// and hardline auth binds both. With one, the forge is asked now, and
+	// the repository comes in bound or not at all.
+	id := ""
+	snapshot, err := config.Load(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist), err == nil && snapshot.Account().ActorID() == "":
+		if err := config.AddRepository(path, alias, name, actions); err != nil {
+			return p.refused(err)
+		}
+	case err != nil:
 		return failure(stderr, err)
+	default:
+		if id, err = p.resolve(snapshot, alias, name, actions); err != nil {
+			return p.refused(err)
+		}
+		if err := config.AddBoundRepository(snapshot, alias, name, id, actions); err != nil {
+			return p.refused(err)
+		}
 	}
 	permitted := "nothing"
 	if len(actions) > 0 {
@@ -140,11 +189,87 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		}
 		permitted = strings.Join(names, ", ")
 	}
+	identity := id
+	if identity == "" {
+		identity = "not bound yet"
+	}
 	fmt.Fprintf(stdout, "Added repository %q (%s) to %s.\n", alias, name, path)
-	fmt.Fprintf(stdout, "  mode        dry-run\n  allow       %s\n  disclosure  on\n", permitted)
+	fmt.Fprintf(stdout, "  identity    %s\n  mode        dry-run\n  allow       %s\n  disclosure  on\n", identity, permitted)
 	fmt.Fprintln(stdout, "No command sets live mode: edit the configuration to enable it.")
-	fmt.Fprintln(stdout, "A repository is reachable only once the account and the repository are bound to their remote identities. This version cannot bind them yet.")
+	if id == "" {
+		fmt.Fprintln(stdout, "The repository is not reachable until the account and the repository are bound to their identities. Run: hardline auth")
+	}
 	return exitOK
+}
+
+// resolve asks the forge for the identity of a repository that is to be
+// added to a configuration with a bound account. The stored token has to
+// authenticate as that account.
+func (p *program) resolve(snapshot *config.Config, alias, name string, actions []config.Action) (string, error) {
+	// What can be refused without the forge is refused first.
+	if err := snapshot.CanAdd(alias, name, actions); err != nil {
+		return "", err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	token, _, err := p.token(ctx, snapshot)
+	if err != nil {
+		return "", err
+	}
+	client := bitbucket.New(token, version, p.network)
+	viewer, err := client.Viewer(ctx)
+	if err != nil {
+		return "", fmt.Errorf("the account was not verified: %w", err)
+	}
+	if !strings.EqualFold(viewer, snapshot.Account().ActorID()) {
+		return "", errAnotherAccount
+	}
+	id, err := client.Repository(ctx, name)
+	if err != nil {
+		return "", fmt.Errorf("the repository %s was not verified: %w", name, err)
+	}
+	return id, nil
+}
+
+var errAnotherAccount = errors.New("the token belongs to another account than the one this configuration is bound to")
+
+// token returns the token of the configuration from the store that the
+// configuration selects, and the name of that store. The other store is not
+// consulted, whatever it holds.
+func (p *program) token(ctx context.Context, cfg *config.Config) (credential.Secret, string, error) {
+	if cfg.Account().Credential() == config.CredentialEnv {
+		token, err := credential.FromEnvironment()
+		return token, "environment variable " + credential.Variable, err
+	}
+	vault, err := p.vault(cfg)
+	if err != nil {
+		return credential.Secret{}, "", err
+	}
+	token, err := vault.Load(ctx)
+	if errors.Is(err, credential.ErrNotStored) || errors.Is(err, credential.ErrStoredMalformed) {
+		err = fmt.Errorf("%w in the Keychain. Run: hardline auth", err)
+	}
+	return token, "Keychain", err
+}
+
+// vault returns the place of the token of the configuration in the Keychain.
+func (p *program) vault(cfg *config.Config) (credential.Vault, error) {
+	location, err := config.Location(cfg.Path())
+	if err != nil {
+		return nil, err
+	}
+	return p.keychain(location)
+}
+
+// refused reports a failure that left everything as it was.
+func (p *program) refused(err error) int {
+	fmt.Fprintf(p.stderr, "hardline: %v\n", err)
+	if errors.Is(err, config.ErrChanged) {
+		fmt.Fprintln(p.stderr, "Nothing was changed. Run the command again.")
+	} else {
+		fmt.Fprintln(p.stderr, "Nothing was changed.")
+	}
+	return exitFailure
 }
 
 func runMCP(args []string, stderr io.Writer) int {

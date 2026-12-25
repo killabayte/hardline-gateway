@@ -25,27 +25,21 @@ func Create(path string) error {
 	return create(path, empty())
 }
 
-// AddRepository adds one repository to the configuration, in dry-run mode
-// and with disclosure on, permitting the given actions. It creates the
+// AddRepository adds one repository without a remote identity, in dry-run
+// mode and with disclosure on, permitting the given actions. It creates the
 // configuration when there is none.
 //
-// Every other setting is kept as it is, a live mode included. A configuration
-// that does not load is not changed. Two calls at the same moment, also from
-// two processes, do not lose each other's repository.
+// It serves a configuration whose account is not bound yet. Once the account
+// is bound a repository comes in with its identity, through
+// AddBoundRepository; when the account turns out to be bound, AddRepository
+// returns ErrChanged.
+//
+// Every other setting is kept as it is. A configuration that does not load is
+// not changed. Two calls at the same moment, also from two processes, do not
+// lose each other's repository.
 func AddRepository(path, alias, name string, allow []Action) error {
-	if !validAlias(alias) {
-		return fmt.Errorf("the alias is not valid: %s", aliasRule)
-	}
-	if !validName(name) {
-		return fmt.Errorf("the repository %s", nameRule)
-	}
-	for i, a := range allow {
-		if !slices.Contains(actions, a) {
-			return &UnknownActionError{Name: string(a)}
-		}
-		if slices.Contains(allow[:i], a) {
-			return fmt.Errorf("the action %q is given twice", string(a))
-		}
+	if err := checkNew(alias, name, allow); err != nil {
+		return err
 	}
 
 	// The lock is held from before the configuration is read until the new
@@ -64,27 +58,68 @@ func AddRepository(path, alias, name string, allow []Action) error {
 	case err != nil:
 		return err
 	}
-	if _, ok := cfg.repos[alias]; ok {
-		return fmt.Errorf("configuration %s: %q: %w", path, alias, ErrAliasExists)
+	if cfg.account.actorID != "" {
+		return fmt.Errorf("configuration %s: %w: its account is bound now", path, ErrChanged)
 	}
-	for _, r := range cfg.repos {
-		if strings.EqualFold(r.name, name) {
-			return fmt.Errorf("configuration %s: the repository is already configured as %q", path, r.alias)
-		}
-	}
-
-	next := &Config{account: cfg.account, repos: maps.Clone(cfg.repos)}
-	next.repos[alias] = Repository{
-		alias:      alias,
-		name:       name,
-		mode:       ModeDryRun,
-		allow:      slices.Clone(allow),
-		disclosure: true,
+	next, err := cfg.with(path, alias, name, "", allow)
+	if err != nil {
+		return err
 	}
 	if missing {
 		return create(path, next)
 	}
 	return replace(path, next)
+}
+
+// checkNew checks what a command gives for a new repository.
+func checkNew(alias, name string, allow []Action) error {
+	if !validAlias(alias) {
+		return fmt.Errorf("the alias is not valid: %s", aliasRule)
+	}
+	if !validName(name) {
+		return fmt.Errorf("the repository %s", nameRule)
+	}
+	for i, a := range allow {
+		if !slices.Contains(actions, a) {
+			return &UnknownActionError{Name: string(a)}
+		}
+		if slices.Contains(allow[:i], a) {
+			return fmt.Errorf("the action %q is given twice", string(a))
+		}
+	}
+	return nil
+}
+
+// with returns the configuration with one more repository, in dry-run mode
+// and with disclosure on. It refuses an alias or a repository that is there
+// already. path is only for the wording of the refusal.
+func (c *Config) with(path, alias, name, id string, allow []Action) (*Config, error) {
+	if _, ok := c.repos[alias]; ok {
+		return nil, fmt.Errorf("configuration %s: %q: %w", path, alias, ErrAliasExists)
+	}
+	for _, r := range c.repos {
+		if strings.EqualFold(r.name, name) {
+			return nil, fmt.Errorf("configuration %s: the repository is already configured as %q", path, r.alias)
+		}
+		// Another name can lead to the same repository on the forge.
+		if id != "" && strings.EqualFold(r.id, id) {
+			return nil, fmt.Errorf("configuration %s: the forge knows this repository by the identity of the one already configured as %q", path, r.alias)
+		}
+	}
+	next := c.clone()
+	next.repos[alias] = Repository{
+		alias:      alias,
+		name:       name,
+		id:         id,
+		mode:       ModeDryRun,
+		allow:      slices.Clone(allow),
+		disclosure: true,
+	}
+	return next, nil
+}
+
+func (c *Config) clone() *Config {
+	return &Config{path: c.path, account: c.account, repos: maps.Clone(c.repos)}
 }
 
 func empty() *Config {
@@ -152,6 +187,11 @@ func replace(path string, cfg *Config) error {
 	if err != nil {
 		return err
 	}
+	return install(path, data)
+}
+
+// install puts checked bytes in the place of the configuration.
+func install(path string, data []byte) error {
 	tmp, err := writeTemp(directory(path), data)
 	if err != nil {
 		return err
