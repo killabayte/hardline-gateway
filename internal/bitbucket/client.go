@@ -16,12 +16,14 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/killabayte/hardline-gateway/internal/credential"
+	"github.com/killabayte/hardline-gateway/internal/forge"
 )
 
 // The one origin.
@@ -30,8 +32,12 @@ const (
 	host   = "api.bitbucket.org"
 )
 
-// bodyLimit bounds what is read of a response.
-const bodyLimit = 1 << 20
+// bodyLimit bounds what is read of an answer in JSON, diffLimit what is read
+// of a raw diff.
+const (
+	bodyLimit = 1 << 20
+	diffLimit = 8 << 20
+)
 
 // requestTimeout bounds one request, from the connection to the last byte of
 // the answer. A test shortens it.
@@ -55,6 +61,9 @@ type Client struct {
 	transport http.RoundTripper
 	token     credential.Secret
 	agent     string
+	// repo is the one repository whose changes this client reads. Nil: it
+	// reads none.
+	repo *forge.Repo
 }
 
 // New returns a client that authenticates with the token. version names this
@@ -74,7 +83,19 @@ func New(token credential.Secret, version string, network Network) *Client {
 		ResponseHeaderTimeout: requestTimeout,
 		DisableKeepAlives:     true,
 	}
-	return &Client{transport: guard{transport}, token: token, agent: "hardline/" + version}
+	return &Client{transport: guard{next: transport}, token: token, agent: "hardline/" + version}
+}
+
+// Scoped returns a client that also reads the changes of one repository, and
+// of no other: the repository that the owner configured, with the identity
+// that was bound. Its requests go through the same connection settings.
+func (c *Client) Scoped(repo forge.Repo) (*Client, error) {
+	workspace, slug, ok := strings.Cut(repo.Name, "/")
+	if !ok || !validPart(workspace) || !validPart(slug) || !identity.MatchString(repo.ID) || repo.ID != strings.ToLower(repo.ID) {
+		return nil, &Error{Kind: Destination}
+	}
+	inner := c.transport.(guard).next
+	return &Client{transport: guard{next: inner, repo: &repo}, token: c.token, agent: c.agent, repo: &repo}, nil
 }
 
 // The paths of the permitted requests.
@@ -85,18 +106,34 @@ var (
 	identity       = regexp.MustCompile(`\A\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}\z`)
 )
 
+// The requests for the changes of a repository, after the part of the path
+// that names the repository.
+var (
+	changeRest     = regexp.MustCompile(`\Apullrequests/[1-9][0-9]{0,9}\z`)
+	commitRest     = regexp.MustCompile(`\Acommit/[0-9a-f]{7,40}\z`)
+	comparisonRest = regexp.MustCompile(`\A(diff|diffstat)/[0-9a-f]{40}\.\.[0-9a-f]{40}\z`)
+	// One parameter in the encoding that this package writes, and what it
+	// has to say once it is decoded: two branches by their exact names.
+	branchQuery  = regexp.MustCompile(`\Aq=([A-Za-z0-9._~+-]|%[0-9A-F]{2})+\z`)
+	branchFilter = regexp.MustCompile(`\Aname = "([^"\\]|\\["\\])+" OR name = "([^"\\]|\\["\\])+"\z`)
+)
+
 // guard is the last check before a request leaves. Whatever built the
-// request, only a GET to one of the permitted paths of the origin passes.
-type guard struct{ next http.RoundTripper }
+// request, only a GET to one of the permitted paths of the origin passes,
+// and a request for a change only for the repository of the client.
+type guard struct {
+	next http.RoundTripper
+	repo *forge.Repo
+}
 
 func (g guard) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !permitted(req) {
+	if !permitted(req, g.repo) {
 		return nil, &Error{Kind: Destination}
 	}
 	return g.next.RoundTrip(req)
 }
 
-func permitted(req *http.Request) bool {
+func permitted(req *http.Request, repo *forge.Repo) bool {
 	u := req.URL
 	if req.Method != http.MethodGet || req.Body != nil && req.Body != http.NoBody {
 		return false
@@ -104,7 +141,9 @@ func permitted(req *http.Request) bool {
 	if u.Scheme != scheme || u.Host != host || req.Host != "" && req.Host != host {
 		return false
 	}
-	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" || u.RawPath != "" {
+	// A path in another encoding than the plain one is refused, so the
+	// braces of an identity leave in one spelling only.
+	if u.User != nil || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.Opaque != "" || u.RawPath != "" {
 		return false
 	}
 	for _, part := range strings.Split(u.Path, "/") {
@@ -112,7 +151,39 @@ func permitted(req *http.Request) bool {
 			return false
 		}
 	}
-	return viewerPath.MatchString(u.Path) || repositoryPath.MatchString(u.Path)
+	if u.RawQuery == "" && (viewerPath.MatchString(u.Path) || repositoryPath.MatchString(u.Path)) {
+		return true
+	}
+	return repo != nil && permittedChange(u, *repo)
+}
+
+// permittedChange knows the requests for the changes of one repository. The
+// pull request and a commit are asked for by the name: their answers say
+// which repository they are of. What says nothing of its repository is
+// asked for by the identity.
+func permittedChange(u *url.URL, repo forge.Repo) bool {
+	if rest, ok := strings.CutPrefix(u.Path, byName(repo)); ok {
+		return u.RawQuery == "" && (changeRest.MatchString(rest) || commitRest.MatchString(rest))
+	}
+	rest, ok := strings.CutPrefix(u.Path, byID(repo))
+	switch {
+	case !ok:
+		return false
+	case rest == "refs/branches":
+		filter, err := url.QueryUnescape(strings.TrimPrefix(u.RawQuery, "q="))
+		return err == nil && branchQuery.MatchString(u.RawQuery) && branchFilter.MatchString(filter)
+	default:
+		return comparisonRest.MatchString(rest) && u.RawQuery == "topic=true"
+	}
+}
+
+// byName is the path of a repository by its configured name, byID by its
+// identity, each with the slash that follows.
+func byName(repo forge.Repo) string { return "/2.0/repositories/" + repo.Name + "/" }
+
+func byID(repo forge.Repo) string {
+	workspace, _, _ := strings.Cut(repo.Name, "/")
+	return "/2.0/repositories/" + workspace + "/" + repo.ID + "/"
 }
 
 // Viewer returns the identity of the account that the token authenticates:
@@ -122,7 +193,7 @@ func (c *Client) Viewer(ctx context.Context) (string, error) {
 		Type string `json:"type"`
 		UUID string `json:"uuid"`
 	}
-	if err := c.get(ctx, "/2.0/user", &account); err != nil {
+	if err := c.get(ctx, "/2.0/user", "", &account); err != nil {
 		return "", err
 	}
 	if account.Type != "user" || !identity.MatchString(account.UUID) {
@@ -143,7 +214,7 @@ func (c *Client) Repository(ctx context.Context, name string) (string, error) {
 		UUID     string `json:"uuid"`
 		FullName string `json:"full_name"`
 	}
-	if err := c.get(ctx, "/2.0/repositories/"+workspace+"/"+slug, &repository); err != nil {
+	if err := c.get(ctx, "/2.0/repositories/"+workspace+"/"+slug, "", &repository); err != nil {
 		return "", err
 	}
 	// The answer has to be about the repository that was asked for.
@@ -171,50 +242,10 @@ func sameName(answered, asked string) bool {
 
 // get sends one GET request to a path of the origin and decodes the answer,
 // which has to be status 200 with exactly one JSON object.
-func (c *Client) get(ctx context.Context, path string, into any) error {
-	// The limit covers the whole exchange, the reading of the answer
-	// included.
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+host+path, nil)
+func (c *Client) get(ctx context.Context, path, query string, into any) error {
+	data, err := c.fetch(ctx, path, query, "application/json", bodyLimit)
 	if err != nil {
-		return &Error{Kind: Destination}
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token.Reveal())
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", c.agent)
-
-	resp, err := c.transport.RoundTrip(req)
-	if err != nil {
-		return failure(err)
-	}
-	defer resp.Body.Close()
-
-	switch status := resp.StatusCode; {
-	case status == http.StatusOK:
-	case status == http.StatusUnauthorized:
-		return &Error{Kind: Unauthorized, Status: status}
-	case status == http.StatusForbidden:
-		return &Error{Kind: Forbidden, Status: status}
-	case status == http.StatusNotFound:
-		return &Error{Kind: NotFound, Status: status}
-	case status == http.StatusTooManyRequests:
-		return &Error{Kind: RateLimited, Status: status}
-	case status >= 300 && status < 400:
-		// Where the redirect points is not even looked at.
-		return &Error{Kind: Redirected, Status: status}
-	default:
-		return &Error{Kind: Status, Status: status}
-	}
-	if media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || media != "application/json" {
-		return &Error{Kind: Malformed}
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, bodyLimit+1))
-	if err != nil {
-		return failure(err)
-	}
-	if len(data) > bodyLimit {
-		return &Error{Kind: TooLarge}
+		return err
 	}
 	// One JSON object and nothing after it. A name is matched exactly, and
 	// an object with a repeated name is refused, so no second spelling of a
@@ -223,6 +254,80 @@ func (c *Client) get(ctx context.Context, path string, into any) error {
 		return &Error{Kind: Malformed}
 	}
 	return nil
+}
+
+// text sends one GET request and returns the answer as it came, which has
+// to be status 200 with plain text. An empty answer is one.
+func (c *Client) text(ctx context.Context, path, query string) ([]byte, error) {
+	return c.fetch(ctx, path, query, "text/plain", diffLimit)
+}
+
+// fetch sends one GET request to a path of the origin and returns the body
+// of an answer of status 200 and of the one media type, up to the limit.
+func (c *Client) fetch(ctx context.Context, path, query, media string, limit int) ([]byte, error) {
+	// Nothing is sent for a caller that has given up.
+	if err := ctx.Err(); err != nil {
+		return nil, failure(err)
+	}
+	// The limit covers the whole exchange, the reading of the answer
+	// included.
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	data, err := c.exchange(ctx, path, query, media, limit)
+	// A request whose context has ended failed of that, whatever the
+	// exchange gave. A server may end its answer in good order when the
+	// client hangs up, and that end may still arrive: what was read then is
+	// not an answer in time, and neither is what such an answer lacks.
+	if ctx.Err() != nil {
+		return nil, failed(ctx, nil)
+	}
+	return data, err
+}
+
+// exchange sends the request and reads the answer.
+func (c *Client) exchange(ctx context.Context, path, query, media string, limit int) ([]byte, error) {
+	target := url.URL{Scheme: scheme, Host: host, Path: path, RawQuery: query}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, &Error{Kind: Destination}
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token.Reveal())
+	req.Header.Set("Accept", media)
+	req.Header.Set("User-Agent", c.agent)
+
+	resp, err := c.transport.RoundTrip(req)
+	if err != nil {
+		return nil, failed(ctx, err)
+	}
+	defer resp.Body.Close()
+
+	switch status := resp.StatusCode; {
+	case status == http.StatusOK:
+	case status == http.StatusUnauthorized:
+		return nil, &Error{Kind: Unauthorized, Status: status}
+	case status == http.StatusForbidden:
+		return nil, &Error{Kind: Forbidden, Status: status}
+	case status == http.StatusNotFound:
+		return nil, &Error{Kind: NotFound, Status: status}
+	case status == http.StatusTooManyRequests:
+		return nil, &Error{Kind: RateLimited, Status: status}
+	case status >= 300 && status < 400:
+		// Where the redirect points is not even looked at.
+		return nil, &Error{Kind: Redirected, Status: status}
+	default:
+		return nil, &Error{Kind: Status, Status: status}
+	}
+	if got, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || got != media {
+		return nil, &Error{Kind: Malformed}
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	if err != nil {
+		return nil, failed(ctx, err)
+	}
+	if len(data) > limit {
+		return nil, &Error{Kind: TooLarge}
+	}
+	return data, nil
 }
 
 func isObject(data []byte) bool {
@@ -286,7 +391,7 @@ func (e *Error) Error() string {
 	case Malformed:
 		return "the answer of Bitbucket is not what this request expects"
 	case TooLarge:
-		return "the answer of Bitbucket is larger than 1 MiB"
+		return "the answer of Bitbucket is larger than Hardline reads"
 	case Timeout:
 		return "Bitbucket did not answer in time"
 	case Interrupted:
@@ -297,6 +402,29 @@ func (e *Error) Error() string {
 		return "the secure connection to " + host + " could not be verified"
 	default:
 		return "the connection to " + host + " failed"
+	}
+}
+
+// Is lets a caller ask an interrupted or late request for the error of its
+// context, without the text of anything else.
+func (e *Error) Is(target error) bool {
+	return e.Kind == Interrupted && target == context.Canceled || e.Kind == Timeout && target == context.DeadlineExceeded
+}
+
+// failed names the class of a failure during a request. A request whose
+// context has ended failed of that, whatever error the transport gives for
+// it: the transport hands on the cause that a caller set, which is neither
+// of the two errors of a context, may hold any text, and may be an error of
+// this package. Only while the context lives does the error itself say what
+// failed.
+func failed(ctx context.Context, err error) *Error {
+	switch ctx.Err() {
+	case context.Canceled:
+		return &Error{Kind: Interrupted}
+	case context.DeadlineExceeded:
+		return &Error{Kind: Timeout}
+	default:
+		return failure(err)
 	}
 }
 

@@ -1,0 +1,283 @@
+{
+ "pagelen": 500,
+ "values": [
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": " leading",
+    "escaped_path": " leading"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": " leading",
+    "escaped_path": " leading"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "added",
+   "lines_added": 2,
+   "lines_removed": 0,
+   "old": null,
+   "new": {
+    "type": "commit_file",
+    "path": "added.txt",
+    "escaped_path": "added.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 1,
+   "old": {
+    "type": "commit_file",
+    "path": "crlf.txt",
+    "escaped_path": "crlf.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "crlf.txt",
+    "escaped_path": "crlf.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "added",
+   "lines_added": 0,
+   "lines_removed": 0,
+   "old": null,
+   "new": {
+    "type": "commit_file",
+    "path": "empty-added.txt",
+    "escaped_path": "empty-added.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 1,
+   "old": {
+    "type": "commit_file",
+    "path": "link",
+    "escaped_path": "link"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "link",
+    "escaped_path": "link"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 4,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "looks.txt",
+    "escaped_path": "looks.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "looks.txt",
+    "escaped_path": "looks.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 0,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "mode.sh",
+    "escaped_path": "mode.sh"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "mode.sh",
+    "escaped_path": "mode.sh"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 3,
+   "lines_removed": 2,
+   "old": {
+    "type": "commit_file",
+    "path": "modified.txt",
+    "escaped_path": "modified.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "modified.txt",
+    "escaped_path": "modified.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "renamed",
+   "lines_added": 0,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "moved-old.txt",
+    "escaped_path": "moved-old.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "moved-new.txt",
+    "escaped_path": "moved-new.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "name with space.txt",
+    "escaped_path": "name with space.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "name with space.txt",
+    "escaped_path": "name with space.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 1,
+   "old": {
+    "type": "commit_file",
+    "path": "no-newline-both.txt",
+    "escaped_path": "no-newline-both.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "no-newline-both.txt",
+    "escaped_path": "no-newline-both.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "no-newline-context.txt",
+    "escaped_path": "no-newline-context.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "no-newline-context.txt",
+    "escaped_path": "no-newline-context.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 1,
+   "old": {
+    "type": "commit_file",
+    "path": "no-newline-new.txt",
+    "escaped_path": "no-newline-new.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "no-newline-new.txt",
+    "escaped_path": "no-newline-new.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 1,
+   "old": {
+    "type": "commit_file",
+    "path": "no-newline-old.txt",
+    "escaped_path": "no-newline-old.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "no-newline-old.txt",
+    "escaped_path": "no-newline-old.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "removed",
+   "lines_added": 0,
+   "lines_removed": 2,
+   "old": {
+    "type": "commit_file",
+    "path": "removed.txt",
+    "escaped_path": "removed.txt"
+   },
+   "new": null
+  },
+  {
+   "type": "diffstat",
+   "status": "renamed",
+   "lines_added": 1,
+   "lines_removed": 1,
+   "old": {
+    "type": "commit_file",
+    "path": "renamed-old.txt",
+    "escaped_path": "renamed-old.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "renamed-new.txt",
+    "escaped_path": "renamed-new.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "trailing ",
+    "escaped_path": "trailing "
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "trailing ",
+    "escaped_path": "trailing "
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "x b/y",
+    "escaped_path": "x b/y"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "x b/y",
+    "escaped_path": "x b/y"
+   }
+  }
+ ],
+ "page": 1,
+ "size": 18
+}

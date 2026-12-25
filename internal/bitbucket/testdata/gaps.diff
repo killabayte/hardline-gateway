@@ -1,0 +1,48 @@
+diff --git "a/back\\slash.txt" "b/back\\slash.txt"
+index 6178079..9ddeb5c 100644
+--- "a/back\\slash.txt"
++++ "b/back\\slash.txt"
+@@ -1 +1,2 @@
+ b
++c
+diff --git a/empty-removed.txt b/empty-removed.txt
+deleted file mode 100644
+index e69de29..0000000
+diff --git a/image.bin b/image.bin
+index c94be36..1c507b6 100644
+Binary files a/image.bin and b/image.bin differ
+diff --git a/latin1.txt b/latin1.txt
+index 6f83395..15ac8d4 100644
+--- a/latin1.txt
++++ b/latin1.txt
+@@ -1 +1,2 @@
+ café
++thé
+diff --git a/plain.txt b/plain.txt
+index 587be6b..b77b4eb 100644
+--- a/plain.txt
++++ b/plain.txt
+@@ -1 +1,2 @@
+ x
++y
+diff --git "a/quo\"te.txt" "b/quo\"te.txt"
+index bca70f3..8a08eba 100644
+--- "a/quo\"te.txt"
++++ "b/quo\"te.txt"
+@@ -1 +1,2 @@
+ q
++r
+diff --git "a/tab\tname.txt" "b/tab\tname.txt"
+index 718f4d2..393b55b 100644
+--- "a/tab\tname.txt"
++++ "b/tab\tname.txt"
+@@ -1 +1,2 @@
+ t
++u
+diff --git "a/\321\204\320\260\320\271\320\273.txt" "b/\321\204\320\260\320\271\320\273.txt"
+index b68fde2..ab8f396 100644
+--- "a/\321\204\320\260\320\271\320\273.txt"
++++ "b/\321\204\320\260\320\271\320\273.txt"
+@@ -1 +1,2 @@
+ k
++l

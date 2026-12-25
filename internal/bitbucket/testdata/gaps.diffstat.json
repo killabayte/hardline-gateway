@@ -1,0 +1,131 @@
+{
+ "pagelen": 500,
+ "values": [
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "back\\slash.txt",
+    "escaped_path": "back\\slash.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "back\\slash.txt",
+    "escaped_path": "back\\slash.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "removed",
+   "lines_added": 0,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "empty-removed.txt",
+    "escaped_path": "empty-removed.txt"
+   },
+   "new": null
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 0,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "image.bin",
+    "escaped_path": "image.bin"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "image.bin",
+    "escaped_path": "image.bin"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "latin1.txt",
+    "escaped_path": "latin1.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "latin1.txt",
+    "escaped_path": "latin1.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "plain.txt",
+    "escaped_path": "plain.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "plain.txt",
+    "escaped_path": "plain.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "quo\"te.txt",
+    "escaped_path": "quo\"te.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "quo\"te.txt",
+    "escaped_path": "quo\"te.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "tab\tname.txt",
+    "escaped_path": "tab\tname.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "tab\tname.txt",
+    "escaped_path": "tab\tname.txt"
+   }
+  },
+  {
+   "type": "diffstat",
+   "status": "modified",
+   "lines_added": 1,
+   "lines_removed": 0,
+   "old": {
+    "type": "commit_file",
+    "path": "файл.txt",
+    "escaped_path": "файл.txt"
+   },
+   "new": {
+    "type": "commit_file",
+    "path": "файл.txt",
+    "escaped_path": "файл.txt"
+   }
+  }
+ ],
+ "page": 1,
+ "size": 8
+}

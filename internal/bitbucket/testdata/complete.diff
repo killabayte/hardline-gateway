@@ -1,0 +1,158 @@
+diff --git a/ leading b/ leading
+index 587be6b..b77b4eb 100644
+--- a/ leading	
++++ b/ leading	
+@@ -1 +1,2 @@
+ x
++y
+diff --git a/added.txt b/added.txt
+new file mode 100644
+index 0000000..07f33c4
+--- /dev/null
++++ b/added.txt
+@@ -0,0 +1,2 @@
++new
++file
+diff --git a/crlf.txt b/crlf.txt
+index a4b32e8..bdc5601 100644
+--- a/crlf.txt
++++ b/crlf.txt
+@@ -1,2 +1,2 @@
+ crlf one
+-crlf two
++crlf 2
+diff --git a/empty-added.txt b/empty-added.txt
+new file mode 100644
+index 0000000..e69de29
+diff --git a/link b/link
+index a707117..3c1d453 120000
+--- a/link
++++ b/link
+@@ -1 +1 @@
+-modified.txt
+\ No newline at end of file
++crlf.txt
+\ No newline at end of file
+diff --git a/looks.txt b/looks.txt
+index 7432ddf..220b553 100644
+--- a/looks.txt
++++ b/looks.txt
+@@ -1,3 +1,7 @@
+ header one
++-- a/looks.txt
++++ b/looks.txt
++@@ -1,3 +1,9 @@
++diff --git a/evil b/evil
+ header two
+ header three
+diff --git a/mode.sh b/mode.sh
+old mode 100644
+new mode 100755
+diff --git a/modified.txt b/modified.txt
+index ac9837c..5e2a863 100644
+--- a/modified.txt
++++ b/modified.txt
+@@ -1,5 +1,5 @@
+ line 1
+-line 2
++line two
+ line 3
+ line 4
+ line 5
+@@ -22,9 +22,10 @@ line 21
+ line 22
+ line 23
+ line 24
+-line 25
++line twenty-five
+ line 26
+ line 27
+ line 28
+ line 29
+ line 30
++line 31
+diff --git a/moved-old.txt b/moved-new.txt
+similarity index 100%
+rename from moved-old.txt
+rename to moved-new.txt
+diff --git a/name with space.txt b/name with space.txt
+index 587be6b..b77b4eb 100644
+--- a/name with space.txt	
++++ b/name with space.txt	
+@@ -1 +1,2 @@
+ x
++y
+diff --git a/no-newline-both.txt b/no-newline-both.txt
+index 0a72043..042f811 100644
+--- a/no-newline-both.txt
++++ b/no-newline-both.txt
+@@ -1,2 +1,2 @@
+ kept
+-old end
+\ No newline at end of file
++new end
+\ No newline at end of file
+diff --git a/no-newline-context.txt b/no-newline-context.txt
+index 897a414..8d5eb4a 100644
+--- a/no-newline-context.txt
++++ b/no-newline-context.txt
+@@ -1,2 +1,3 @@
++first
+ kept
+ same end
+\ No newline at end of file
+diff --git a/no-newline-new.txt b/no-newline-new.txt
+index a39961c..042f811 100644
+--- a/no-newline-new.txt
++++ b/no-newline-new.txt
+@@ -1,2 +1,2 @@
+ kept
+-old end
++new end
+\ No newline at end of file
+diff --git a/no-newline-old.txt b/no-newline-old.txt
+index 0a72043..320ce4e 100644
+--- a/no-newline-old.txt
++++ b/no-newline-old.txt
+@@ -1,2 +1,2 @@
+ kept
+-old end
+\ No newline at end of file
++new end
+diff --git a/removed.txt b/removed.txt
+deleted file mode 100644
+index d02fea3..0000000
+--- a/removed.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-gone one
+-gone two
+diff --git a/renamed-old.txt b/renamed-new.txt
+similarity index 81%
+rename from renamed-old.txt
+rename to renamed-new.txt
+index c8b13a5..b7e59fb 100644
+--- a/renamed-old.txt
++++ b/renamed-new.txt
+@@ -1,6 +1,6 @@
+ line 1
+ line 2
+-line 3
++line three
+ line 4
+ line 5
+ line 6
+diff --git a/trailing  b/trailing 
+index 587be6b..b77b4eb 100644
+--- a/trailing 	
++++ b/trailing 	
+@@ -1 +1,2 @@
+ x
++y
+diff --git a/x b/y b/x b/y
+index 22bae5b..7371b27 100644
+--- a/x b/y	
++++ b/x b/y	
+@@ -1 +1,2 @@
+ trap
++door
