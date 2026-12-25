@@ -6,7 +6,7 @@ Hardline lets a local agent review a proposed change and act on your behalf, wit
 
 The repository is `hardline-gateway`. The product is called Hardline for short, and its command is `hardline`.
 
-**Status** · Design. There is no executable yet. The [roadmap](docs/ROADMAP.md) lists the work, Bitbucket Cloud first.
+**Status** · Early development. The executable builds, keeps the private configuration and answers an MCP client. It has no review tools yet and cannot bind your account to the forge, so it grants no access to any repository. The [roadmap](docs/ROADMAP.md) lists the work, Bitbucket Cloud first.
 
 ## What it is
 
@@ -45,6 +45,19 @@ The first release covers general and single-line inline comments, replies, appro
 Published comments say that an AI agent reviewed on behalf of the account owner, unless you turn that off for a repository. The verdict itself carries your name either way: you are responsible for what is published under your account.
 
 Hardline is not a sandbox. An agent with an unrestricted shell under your account may be able to read the credential or bypass the gateway. And a local gateway does not keep the reviewed source local: your agent's model and its terms decide that.
+
+## Build it
+
+Hardline needs Go 1.27 or later and runs on macOS and Linux.
+
+```sh
+go build ./cmd/hardline
+./hardline init --repo trial=WORKSPACE/NAME --allow comment,approve
+```
+
+`init` writes the private configuration to `hardline/config.json` in your user configuration directory, or to the path you give with `--config`. A repository it adds starts in dry-run with disclosure on. No command sets live mode: you enable it for a repository by editing the file.
+
+`hardline mcp` is the command an MCP client starts. It refuses to start on a configuration that is invalid or open to other users. Today it offers no tools. Binding the account and the repositories to their remote identities is the next step of the roadmap, and until it exists every access is denied.
 
 ## Documents
 

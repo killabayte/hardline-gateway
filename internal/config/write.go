@@ -1,0 +1,220 @@
+package config
+
+import (
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// Create writes a new configuration that has no repositories. It never
+// replaces a file: when anything is at path already, it returns ErrExists and
+// leaves it as it is.
+func Create(path string) error {
+	return create(path, &Config{
+		account: Account{provider: ProviderBitbucketCloud, credential: CredentialKeychain},
+		repos:   map[string]Repository{},
+	})
+}
+
+// AddRepository adds one repository to the configuration, in dry-run mode
+// and with disclosure on, permitting the given actions. It creates the
+// configuration when there is none.
+//
+// Every other setting is kept as it is, a live mode included. A configuration
+// that does not load is not changed.
+func AddRepository(path, alias, name string, allow []Action) error {
+	if !validAlias(alias) {
+		return fmt.Errorf("the alias is not valid: %s", aliasRule)
+	}
+	if !validName(name) {
+		return fmt.Errorf("the repository %s", nameRule)
+	}
+	for i, a := range allow {
+		if !slices.Contains(actions, a) {
+			return &UnknownActionError{Name: string(a)}
+		}
+		if slices.Contains(allow[:i], a) {
+			return fmt.Errorf("the action %q is given twice", string(a))
+		}
+	}
+
+	cfg, err := Load(path)
+	missing := errors.Is(err, fs.ErrNotExist)
+	switch {
+	case missing:
+		cfg = &Config{account: Account{provider: ProviderBitbucketCloud, credential: CredentialKeychain}}
+	case err != nil:
+		return err
+	}
+	if _, ok := cfg.repos[alias]; ok {
+		return fmt.Errorf("configuration %s: %q: %w", path, alias, ErrAliasExists)
+	}
+	for _, r := range cfg.repos {
+		if strings.EqualFold(r.name, name) {
+			return fmt.Errorf("configuration %s: the repository is already configured as %q", path, r.alias)
+		}
+	}
+
+	next := &Config{account: cfg.account, repos: maps.Clone(cfg.repos)}
+	if next.repos == nil {
+		next.repos = map[string]Repository{}
+	}
+	next.repos[alias] = Repository{
+		alias:      alias,
+		name:       name,
+		mode:       ModeDryRun,
+		allow:      slices.Clone(allow),
+		disclosure: true,
+	}
+	if missing {
+		return create(path, next)
+	}
+	return replace(path, next)
+}
+
+// create writes a configuration where there is none. The file appears
+// complete or not at all, and a file that is already there, or that another
+// process creates at the same moment, is never replaced.
+func create(path string, cfg *Config) error {
+	if !supported {
+		return errUnsupported
+	}
+	data, err := candidate(cfg)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("cannot create the configuration directory: %w", err)
+	}
+	tmp, err := writeTemp(dir, data)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	// A hard link fails when the name is taken. A rename would replace it.
+	if err := os.Link(tmp, path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("configuration %s: %w", path, ErrExists)
+		}
+		return fmt.Errorf("cannot create configuration %s: %w", path, err)
+	}
+	return verify(path)
+}
+
+// replace writes a new version of a configuration that was just loaded.
+func replace(path string, cfg *Config) error {
+	data, err := candidate(cfg)
+	if err != nil {
+		return err
+	}
+	tmp, err := writeTemp(filepath.Dir(path), data)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("cannot update configuration %s: %w", path, err)
+	}
+	return verify(path)
+}
+
+// candidate returns the bytes of a configuration, after checking that the
+// strict loader accepts them.
+func candidate(cfg *Config) ([]byte, error) {
+	data, err := encode(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("cannot write the configuration: %w", err)
+	}
+	if _, err := decode(data); err != nil {
+		var le *LoadError
+		if errors.As(err, &le) {
+			return nil, fmt.Errorf("nothing was written, because the result would not load: %s: %s", le.Field, le.Problem)
+		}
+		return nil, fmt.Errorf("nothing was written, because the result would not load: %w", err)
+	}
+	return data, nil
+}
+
+// verify loads what was written, through the same checks as every reader.
+func verify(path string) error {
+	_, err := Load(path)
+	return err
+}
+
+// writeTemp writes data to a new private file in dir and returns its name.
+func writeTemp(dir string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("cannot write in the configuration directory: %w", err)
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", fmt.Errorf("cannot write the configuration: %w", err)
+	}
+	return f.Name(), nil
+}
+
+// The file as it is written. Loading does not use these types: it reads the
+// file with the strict parser.
+type fileJSON struct {
+	Account      accountJSON               `json:"account"`
+	Repositories map[string]repositoryJSON `json:"repositories"`
+}
+
+type accountJSON struct {
+	Provider   string `json:"provider"`
+	ActorID    string `json:"actor_id"`
+	Credential string `json:"credential"`
+}
+
+type repositoryJSON struct {
+	Repository   string   `json:"repository"`
+	RepositoryID string   `json:"repository_id"`
+	Mode         string   `json:"mode"`
+	Allow        []string `json:"allow"`
+	Disclosure   bool     `json:"disclosure"`
+}
+
+func encode(cfg *Config) ([]byte, error) {
+	out := fileJSON{
+		Account: accountJSON{
+			Provider:   cfg.account.provider,
+			ActorID:    cfg.account.actorID,
+			Credential: cfg.account.credential,
+		},
+		Repositories: make(map[string]repositoryJSON, len(cfg.repos)),
+	}
+	for alias, r := range cfg.repos {
+		allow := make([]string, len(r.allow))
+		for i, a := range r.allow {
+			allow[i] = string(a)
+		}
+		out.Repositories[alias] = repositoryJSON{
+			Repository:   r.name,
+			RepositoryID: r.id,
+			Mode:         string(r.mode),
+			Allow:        allow,
+			Disclosure:   r.disclosure,
+		}
+	}
+	data, err := json.Marshal(out, jsontext.WithIndent("  "), json.Deterministic(true))
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}

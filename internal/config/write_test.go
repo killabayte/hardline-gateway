@@ -1,0 +1,346 @@
+package config
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func perm(t *testing.T, path string) fs.FileMode {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Mode().Perm()
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// onlyConfig fails the test when the directory holds anything but the
+// configuration, such as a temporary file left behind.
+func onlyConfig(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.json" {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("the directory holds %v, want only config.json", names)
+	}
+}
+
+func TestCreate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "new", "hardline")
+	path := filepath.Join(dir, "config.json")
+	if err := Create(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := perm(t, dir); got != 0o700 {
+		t.Errorf("directory mode = %04o, want 0700", got)
+	}
+	if got := perm(t, path); got != 0o600 {
+		t.Errorf("file mode = %04o, want 0600", got)
+	}
+	onlyConfig(t, dir)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := cfg.Account()
+	if a.Provider() != ProviderBitbucketCloud || a.Credential() != CredentialKeychain || a.ActorID() != "" {
+		t.Errorf("account = %+v", a)
+	}
+	if len(cfg.repos) != 0 {
+		t.Errorf("a new configuration has repositories: %v", cfg.repos)
+	}
+}
+
+func TestCreateNeverReplaces(t *testing.T) {
+	for name, existing := range map[string]string{
+		"a valid configuration":    trial(map[string]string{"mode": `"live"`}),
+		"an invalid configuration": `not a configuration`,
+		"an empty file":            ``,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := private(t, existing)
+			if err := Create(path); !errors.Is(err, ErrExists) {
+				t.Fatalf("Create = %v, want ErrExists", err)
+			}
+			if got := read(t, path); got != existing {
+				t.Errorf("the file was changed to %q", got)
+			}
+			onlyConfig(t, filepath.Dir(path))
+		})
+	}
+	t.Run("a file open to others", func(t *testing.T) {
+		path := private(t, trial(nil))
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := Create(path); !errors.Is(err, ErrExists) {
+			t.Fatalf("Create = %v, want ErrExists", err)
+		}
+		if got := perm(t, path); got != 0o644 {
+			t.Errorf("the mode was changed to %04o", got)
+		}
+	})
+	t.Run("a symbolic link that leads nowhere", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.json")
+		target := filepath.Join(dir, "elsewhere.json")
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+		if err := Create(path); !errors.Is(err, ErrExists) {
+			t.Fatalf("Create = %v, want ErrExists", err)
+		}
+		if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Create wrote through the link: %v", err)
+		}
+	})
+}
+
+func TestCreateAtTheSameMoment(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "hardline")
+	path := filepath.Join(dir, "config.json")
+	const writers = 24
+	errs := make([]error, writers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs[i] = Create(path)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	created := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			created++
+		case !errors.Is(err, ErrExists):
+			t.Errorf("Create = %v, want nil or ErrExists", err)
+		}
+	}
+	if created != 1 {
+		t.Errorf("%d writers created the configuration, want exactly 1", created)
+	}
+	if _, err := Load(path); err != nil {
+		t.Errorf("the configuration does not load: %v", err)
+	}
+	onlyConfig(t, dir)
+}
+
+func TestAddRepositoryCreatesTheConfiguration(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "hardline")
+	path := filepath.Join(dir, "config.json")
+	if err := AddRepository(path, "trial", "workspace/disposable-repo", []Action{ActionComment, ActionApprove}); err != nil {
+		t.Fatal(err)
+	}
+	if perm(t, dir) != 0o700 || perm(t, path) != 0o600 {
+		t.Errorf("modes = %04o and %04o, want 0700 and 0600", perm(t, dir), perm(t, path))
+	}
+	onlyConfig(t, dir)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.repos["trial"]
+	if r.Name() != "workspace/disposable-repo" || r.ID() != "" || r.Mode() != ModeDryRun || !r.Disclosure() {
+		t.Errorf("repository = %+v", r)
+	}
+	if !slices.Equal(r.allow, []Action{ActionComment, ActionApprove}) {
+		t.Errorf("allow = %v", r.allow)
+	}
+	// Nothing is bound yet, so the new repository is still out of reach.
+	var notBound *NotBoundError
+	if _, err := cfg.Repository("trial"); !errors.As(err, &notBound) {
+		t.Errorf("Repository = %v, want a *NotBoundError", err)
+	}
+}
+
+func TestAddRepositoryWithoutActionsPermitsNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := AddRepository(path, "trial", "workspace/disposable-repo", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(read(t, path), `"allow": []`) {
+		t.Errorf("the file does not say that nothing is permitted:\n%s", read(t, path))
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.repos["trial"].allow; len(got) != 0 {
+		t.Errorf("allow = %v, want nothing", got)
+	}
+}
+
+func TestAddRepositoryKeepsEverythingElse(t *testing.T) {
+	// A bound account, a live repository with disclosure switched off and a
+	// repository whose disclosure is not written at all.
+	existing := document(
+		account(map[string]string{"credential": `"env"`}),
+		`{"live": `+repository(map[string]string{"mode": `"live"`, "disclosure": `false`, "allow": `["decline", "comment"]`})+
+			`, "plain": `+repository(map[string]string{"repository": `"workspace/plain"`, "repository_id": `""`, "disclosure": ""})+`}`)
+	path := private(t, existing)
+	before, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := AddRepository(path, "trial", "workspace/new", []Action{ActionComment}); err != nil {
+		t.Fatal(err)
+	}
+	if got := perm(t, path); got != 0o600 {
+		t.Errorf("file mode = %04o, want 0600", got)
+	}
+	onlyConfig(t, filepath.Dir(path))
+
+	after, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Account() != before.Account() {
+		t.Errorf("account = %+v, want %+v", after.Account(), before.Account())
+	}
+	if len(after.repos) != 3 {
+		t.Fatalf("repositories = %v", after.repos)
+	}
+	for _, alias := range []string{"live", "plain"} {
+		was, is := before.repos[alias], after.repos[alias]
+		if is.name != was.name || is.id != was.id || is.mode != was.mode || is.disclosure != was.disclosure || !slices.Equal(is.allow, was.allow) {
+			t.Errorf("%s = %+v, want %+v", alias, is, was)
+		}
+	}
+	if live := after.repos["live"]; live.Mode() != ModeLive || live.Disclosure() {
+		t.Errorf("the live repository lost its settings: %+v", live)
+	}
+	if added := after.repos["trial"]; added.Mode() != ModeDryRun || !added.Disclosure() || added.ID() != "" {
+		t.Errorf("the added repository = %+v", added)
+	}
+}
+
+func TestAddRepositoryRefusesAndChangesNothing(t *testing.T) {
+	valid := trial(map[string]string{"mode": `"live"`})
+	for name, tc := range map[string]struct {
+		existing string
+		alias    string
+		repo     string
+		allow    []Action
+		want     string
+	}{
+		"the alias exists":              {valid, "trial", "workspace/other", nil, "already configured"},
+		"the repository exists":         {valid, "second", "workspace/disposable-repo", nil, `already configured as "trial"`},
+		"the repository in other case":  {valid, "second", "Workspace/Disposable-Repo", nil, `already configured as "trial"`},
+		"an alias with a capital":       {valid, "Second", "workspace/other", nil, "alias is not valid"},
+		"an empty alias":                {valid, "", "workspace/other", nil, "alias is not valid"},
+		"a name without a workspace":    {valid, "second", "other", nil, "WORKSPACE/NAME"},
+		"a name that climbs":            {valid, "second", "../other", nil, "WORKSPACE/NAME"},
+		"an action that does not exist": {valid, "second", "workspace/other", []Action{"merge"}, "not an action"},
+		"an action given twice":         {valid, "second", "workspace/other", []Action{ActionComment, ActionComment}, "given twice"},
+		"a configuration with a fault":  {`{"account": {}, "repositories": {}}`, "second", "workspace/other", nil, "account.provider"},
+		"a configuration that is text":  {`not a configuration`, "second", "workspace/other", nil, "not valid JSON"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := private(t, tc.existing)
+			err := AddRepository(path, tc.alias, tc.repo, tc.allow)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("AddRepository = %v, want an error containing %q", err, tc.want)
+			}
+			if got := read(t, path); got != tc.existing {
+				t.Errorf("the file was changed to %q", got)
+			}
+			onlyConfig(t, filepath.Dir(path))
+		})
+	}
+	t.Run("the alias exists", func(t *testing.T) {
+		if err := AddRepository(private(t, valid), "trial", "workspace/other", nil); !errors.Is(err, ErrAliasExists) {
+			t.Errorf("AddRepository = %v, want ErrAliasExists", err)
+		}
+	})
+	t.Run("a configuration open to others is not repaired", func(t *testing.T) {
+		path := private(t, valid)
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := AddRepository(path, "second", "workspace/other", nil)
+		if err == nil || !strings.Contains(err.Error(), "open to other users") {
+			t.Fatalf("AddRepository = %v", err)
+		}
+		if perm(t, path) != 0o644 || read(t, path) != valid {
+			t.Errorf("the file was changed: mode %04o", perm(t, path))
+		}
+	})
+	t.Run("a symbolic link is not followed", func(t *testing.T) {
+		target := private(t, valid)
+		link := filepath.Join(t.TempDir(), "config.json")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		err := AddRepository(link, "second", "workspace/other", nil)
+		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("AddRepository = %v", err)
+		}
+		if read(t, target) != valid {
+			t.Error("the target of the link was changed")
+		}
+	})
+}
+
+// What the writer produces has to be what the loader reads, for every
+// setting a repository can have.
+func TestWrittenConfigurationLoadsUnchanged(t *testing.T) {
+	want := &Config{
+		account: Account{provider: ProviderBitbucketCloud, credential: CredentialEnv, actorID: "{11111111-2222-3333-4444-555555555555}"},
+		repos: map[string]Repository{
+			"a": {alias: "a", name: "workspace/a", id: "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}", mode: ModeLive, allow: Actions(), disclosure: false},
+			"b": {alias: "b", name: "workspace/b", mode: ModeDryRun, allow: []Action{}, disclosure: true},
+		},
+	}
+	data, err := encode(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decode(data)
+	if err != nil {
+		t.Fatalf("the written configuration does not load: %v\n%s", err, data)
+	}
+	if got.account != want.account || len(got.repos) != len(want.repos) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for alias, w := range want.repos {
+		g := got.repos[alias]
+		if g.alias != w.alias || g.name != w.name || g.id != w.id || g.mode != w.mode || g.disclosure != w.disclosure || !slices.Equal(g.allow, w.allow) {
+			t.Errorf("%s = %+v, want %+v", alias, g, w)
+		}
+	}
+	again, err := encode(got)
+	if err != nil || string(again) != string(data) {
+		t.Errorf("a second write differs from the first:\n%s\n%s", data, again)
+	}
+}
