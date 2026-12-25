@@ -1,45 +1,62 @@
-# Diffpin
+# Hardline
 
-A self-hosted, read-only API for giving local review agents the same pull request, down to the commits and the comments they saw.
+**Code review on your behalf.**
 
-**Status** · Design and one offline Go experiment. No deployable server, live forge integration or model dependency yet.
+Hardline lets a local agent review a proposed change and act on your behalf, within rules you set, while keeping a record of what it reviewed and what it published.
 
-## Why a server?
+**Status** · Design. There is no executable yet. The [roadmap](docs/ROADMAP.md) lists the work, Bitbucket Cloud first.
 
-Suppose PR #7 adds `feature.txt`. While it is open, the target branch adds `target-only.txt`. A comparison of the two tips makes the target file look deleted. A local Git user can fix the comparison with a merge base. Git alone cannot tell an agent which revisions the forge associated with PR #7, whether a discussion was resolved, or whether the comments it received stopped on page one.
+## What it is
 
-Diffpin would resolve one configured PR into an immutable review input. A second agent could ask for that same input by ID even after another push. Neither agent would need the upstream credential. The server would name any missing evidence, so a failed comment request could never mean “no comments”.
+You are a reviewer on pull requests. You have local agents, such as Claude Code or Codex, that know how you review. Hardline is the line between them and your forge: one local program that an agent reaches over MCP and that speaks to the forge under your account.
 
-**Skip the server** if two local refs are sufficient. For a single agent that needs a rich local bundle, try [revpack](https://github.com/stefanvictora/revpack) first. The case for Diffpin is separate access policies and repeatable reads across consumers.
+It is not one more MCP wrapper over a forge API. The unit is a **review**: one proposed change at the revisions that were read, a draft of comments and one decision, a preview, and one submission checked against your rules and written to a journal.
 
-## Try the experiment
+You determine the reviewing style, in a profile of your own. Hardline determines what an agent may publish and records what happened.
 
-From the repository root, with Go 1.22+ and Git 2.29+ on a Unix-like system, run
+## How a review goes
 
-```sh
-go test -count=1 -v ./proof
-```
+1. You allow a repository in a private configuration file. It starts in dry-run.
+2. Your agent opens a review of a pull request and reads the patches and the discussion through Hardline.
+3. The agent drafts comments and a decision. Nothing is published.
+4. The agent asks for a preview: the exact text, where it goes, in which order, and whether your rules permit it.
+5. The agent submits that preview by its identifier. It cannot add anything at this point.
+6. Hardline publishes the comments, then the verdict, and records every step in the journal.
 
-The test prints the JSON from `GET /v1/repos/demo/pulls/7/snapshot`. Both HTTP handlers run in memory. A temporary Git repository supplies the commits. The test needs no account, network, model, running service or third-party Go module.
+## What an agent can do in your name
 
-Look for `feature.txt` alone, distinct `base_tip` and `merge_base`, and two comments. The subtests cover replay, edited comments, a missing page, a moving head, a short hash and rejection before any upstream read. The fixture accepts one fixed route and a simplified Bitbucket Cloud response. It exercises file names and comment text only.
+The first release covers general and single-line inline comments, replies, approval, a request for changes, withdrawal of either verdict, and decline when you have explicitly enabled it. The MVP proves the core of it: one summary comment and one approval.
 
-## Intended workflow
+> Hardline checks that the proposed change still matches the reviewed revisions before publishing. On Bitbucket Cloud, a change can still move between a check and a write. Comments and verdicts are separate operations and may succeed independently. Hardline reports detected races and uncertain outcomes. It cannot guarantee that a Cloud approval applies exclusively to the revision reviewed.
 
-1. An operator maps a local alias to one permitted project and a trusted read-only Git mirror.
-2. A local client resolves a PR number, checks coverage and passes the resulting `review_id` to its review skills.
-3. Each authorized skill reads the same pinned patches and discussions, then writes its findings locally. A new resolve can reveal stale findings before a human uses them.
+## What it will not do
 
-Bring your own agent, model, or existing subscription where its terms and client support this workflow. Diffpin would make no inference calls. A local client may still transmit source to its model provider.
+* Reach a repository you have not configured, even to read it.
+* Publish in a repository that is still in dry-run.
+* Approve a change that was not delivered to the agent in full.
+* Publish something other than what was previewed.
+* Retry a write or withdraw a verdict on its own.
+* Merge. That operation does not exist in the program.
+* Call a model. Judgment stays with your agent and your profile.
 
-The [OpenAI prebuilt reviewer](https://developers.openai.com/api/docs/guides/agents-api/prebuilt-agents/code-review) inspired the pinned inputs. Its documented GitHub connection does not establish support for this API or a substitute MCP server.
+Published comments say that an AI agent reviewed on behalf of the account owner, unless you turn that off for a repository. The verdict itself carries your name either way: you are responsible for what is published under your account.
 
-## Project notes
+Hardline is not a sandbox. An agent with an unrestricted shell under your account may be able to read the credential or bypass the gateway. And a local gateway does not keep the reviewed source local: your agent's model and its terms decide that.
+
+## Documents
 
 | Question | Document |
 | --- | --- |
-| Who needs this and when should we stop? | [Product requirements](docs/PRD.md) |
-| What already exists? | [Alternatives and provider evidence](docs/RESEARCH.md) |
-| How do snapshots, pagination and access work? | [System design](docs/SYSTEM-DESIGN.md) |
-| Why Go, native Git and a small HTTP contract? | [ADR 0001](docs/adr/0001-runtime-and-boundaries.md) |
-| What runs today? | [Offline contract test](proof/snapshot_test.go) |
+| What is it for, and what is the MVP? | [Product requirements](docs/PRD.md) |
+| How does it work? | [System design](docs/SYSTEM-DESIGN.md) |
+| What is built in which order? | [Roadmap](docs/ROADMAP.md) |
+| What exists already, and what does Bitbucket Cloud allow? | [Prior art and provider evidence](docs/RESEARCH.md) |
+| Why these decisions? | [ADR 0002](docs/adr/0002-personal-review-gateway.md), which supersedes [ADR 0001](docs/adr/0001-runtime-and-boundaries.md) |
+
+## The name
+
+In The Matrix, the hard line is the wired connection that the operator keeps open for the crew inside. Here it is the line between your agents and your forge.
+
+## License
+
+[Apache License 2.0](LICENSE)
