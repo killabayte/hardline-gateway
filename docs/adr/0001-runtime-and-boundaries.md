@@ -1,6 +1,8 @@
 # ADR 0001 · Go, native Git and a read-only snapshot API
 
-**Status** · Accepted for the offline experiment and proposed first release
+**Status** · Superseded by [ADR 0002](0002-personal-review-gateway.md) on 25 December 2026. The project became a personal review gateway that acts as its owner. The read-only snapshot service described here was not built, and its offline experiment was removed. The choice of Go stands, for the reasons given in ADR 0002. The text below is kept as the historical record; its links to the product requirements and the research notes now lead to the rewritten documents.
+
+**Original status** · Accepted for the offline experiment and proposed first release
 
 **Date** · 25 December 2026
 
