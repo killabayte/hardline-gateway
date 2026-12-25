@@ -273,6 +273,19 @@ func (c *Client) fetch(ctx context.Context, path, query, media string, limit int
 	// included.
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
+	data, err := c.exchange(ctx, path, query, media, limit)
+	// A request whose context has ended failed of that, whatever the
+	// exchange gave. A server may end its answer in good order when the
+	// client hangs up, and that end may still arrive: what was read then is
+	// not an answer in time, and neither is what such an answer lacks.
+	if ctx.Err() != nil {
+		return nil, failed(ctx, nil)
+	}
+	return data, err
+}
+
+// exchange sends the request and reads the answer.
+func (c *Client) exchange(ctx context.Context, path, query, media string, limit int) ([]byte, error) {
 	target := url.URL{Scheme: scheme, Host: host, Path: path, RawQuery: query}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {

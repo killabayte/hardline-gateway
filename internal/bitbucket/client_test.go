@@ -684,3 +684,59 @@ func TestNetworkFailures(t *testing.T) {
 		})
 	}
 }
+
+// lateClose is a connection that is closed a while after it was told so. A
+// loaded machine does the same between the two steps in which a TLS
+// connection is closed: the server hears of the end and can still answer it.
+type lateClose struct{ net.Conn }
+
+func (c lateClose) Close() error {
+	time.Sleep(200 * time.Millisecond)
+	return c.Conn.Close()
+}
+
+// A request whose context has ended failed of that, also where the server
+// ends its answer in good order once the client hangs up, and that end
+// still arrives: what was read is then not an answer in time.
+func TestAnAnswerThatEndsInGoodOrderAfterTheRequestEnded(t *testing.T) {
+	part := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"type": "user", `)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}
+	for name, tc := range map[string]struct {
+		handler http.HandlerFunc
+		gaveUp  bool
+		want    bitbucket.Kind
+	}{
+		"no answer, then an empty one, after the limit":                {func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, false, bitbucket.Timeout},
+		"a part of an answer, then its end, after the limit":           {part, false, bitbucket.Timeout},
+		"a part of an answer, then its end, for a caller that gave up": {part, true, bitbucket.Interrupted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			if tc.gaveUp {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				time.AfterFunc(300*time.Millisecond, cancel)
+			} else {
+				bitbucket.SetRequestTimeout(t, 300*time.Millisecond)
+			}
+			fixture := bitbuckettest.Start(t, "api.bitbucket.org", tc.handler)
+			network := fixture.Network
+			dial := network.Dial
+			network.Dial = func(ctx context.Context, kind, address string) (net.Conn, error) {
+				conn, err := dial(ctx, kind, address)
+				if err != nil {
+					return nil, err
+				}
+				return lateClose{conn}, nil
+			}
+			client := bitbucket.New(token(t), "test", network)
+			if _, err := client.Viewer(ctx); err == nil || kind(t, err) != tc.want {
+				t.Fatalf("Viewer = %v, want the failure of kind %d", err, tc.want)
+			}
+		})
+	}
+}
