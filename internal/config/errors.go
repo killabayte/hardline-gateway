@@ -114,6 +114,11 @@ func (e *IdentityMismatchError) Error() string {
 // earlier configuration and is not recorded in the present one.
 var ErrChanged = errors.New("the configuration changed while the command was working")
 
+// ErrUnverified reports that the configuration was written and that reading
+// it back failed. The new configuration is in place all the same: a command
+// that gets this error has changed the file.
+var ErrUnverified = errors.New("the configuration was written, but it could not be read back")
+
 // ErrExists reports that a configuration is already there. It is never
 // replaced by a new one.
 var ErrExists = errors.New("the configuration already exists and was left unchanged")

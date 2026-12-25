@@ -19,6 +19,15 @@ const statusNotFound = 44
 
 const label = "Hardline: Bitbucket Cloud API token"
 
+// What is stored is this word and then the token.
+//
+// The tool prints a stored value that holds anything but printable signs as
+// plain hexadecimal digits, and such digits would pass for a token. They
+// never begin with this word, which has letters that are no hexadecimal
+// digits, so a value that was not stored by Hardline, or that the tool had to
+// convert, is told apart and refused.
+const stored = "hardline-token:"
+
 type keychain struct {
 	account string
 	// Fixed in a release. Tests point them at a stand-in for the tool and at
@@ -51,7 +60,11 @@ func (k *keychain) Load(ctx context.Context) (Secret, error) {
 		return Secret{}, &KeychainError{Problem: err.problem}
 	}
 	// The tool prints the value and a line feed.
-	token, perr := Parse(strings.TrimSuffix(out, "\n"))
+	text, ok := strings.CutPrefix(strings.TrimSuffix(out, "\n"), stored)
+	if !ok {
+		return Secret{}, ErrStoredMalformed
+	}
+	token, perr := Parse(text)
 	if perr != nil {
 		return Secret{}, ErrStoredMalformed
 	}
@@ -66,7 +79,7 @@ func (k *keychain) Save(ctx context.Context, token Secret) error {
 	// argument list. The tool reads its input like a shell line, which is
 	// safe for a token and for the fixed words: neither can hold a quote, a
 	// backslash or a space.
-	line := `add-generic-password -U -s ` + service + ` -a ` + k.account + ` -l "` + label + `" -w "` + token.Reveal() + `"`
+	line := `add-generic-password -U -s ` + service + ` -a ` + k.account + ` -l "` + label + `" -w "` + stored + token.Reveal() + `"`
 	if k.file != "" {
 		line += ` "` + k.file + `"`
 	}
@@ -93,7 +106,7 @@ func (k *keychain) run(ctx context.Context, input string, args ...string) (strin
 	if input != "" {
 		cmd.Stdin = strings.NewReader(input)
 	}
-	out := &bounded{max: maxLength + 2}
+	out := &bounded{max: outputLimit}
 	cmd.Stdout = out
 	cmd.WaitDelay = 2 * time.Second
 
@@ -115,10 +128,18 @@ func (k *keychain) run(ctx context.Context, input string, args ...string) (strin
 	}
 }
 
+// outputLimit is what the tool prints for the longest token, and one byte
+// more to notice a longer output.
+const outputLimit = len(stored) + maxLength + 2
+
 // childEnvironment is the environment of this process without the token
 // that the "env" store reads. The keychain tool has no use for it.
+//
+// The result is never nil. To os/exec a nil environment means that the child
+// inherits everything, so the token would come back when it is the only
+// variable there is.
 func childEnvironment() []string {
-	var env []string
+	env := []string{}
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, Variable+"=") {
 			env = append(env, entry)

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"maps"
 	"os"
@@ -27,25 +26,9 @@ import (
 // lock of the configuration and only when the file still says what was
 // checked, the token is stored and the identities are recorded.
 func (p *program) runAuth(args []string) int {
-	flags := newFlags("auth", p.stderr)
-	var configPath once
-	flags.Var(&configPath, "config", "")
-	// An argument here may be a token that was pasted by mistake. It is
-	// refused without being repeated.
-	switch err := flags.Parse(args); {
-	case errors.Is(err, flag.ErrHelp):
-		return exitOK
-	case err != nil:
-		return exitUsage
-	case flags.NArg() > 0:
-		return usageError(p.stderr, "auth takes no argument: the token is typed at the prompt or read from standard input, never given on the command line")
-	}
-	if configPath.given && configPath.value == "" {
-		return usageError(p.stderr, "--config needs a path")
-	}
-	path, err := configFile(configPath)
-	if err != nil {
-		return failure(p.stderr, err)
+	path, code, ok := p.configOnly("auth", args)
+	if !ok {
+		return code
 	}
 	snapshot, err := config.Load(path)
 	if err != nil {
@@ -88,6 +71,13 @@ func (p *program) runAuth(args []string) int {
 			continue
 		}
 		id, err := client.Repository(ctx, r.Name())
+		var answer *bitbucket.Error
+		if errors.As(err, &answer) && answer.Kind == bitbucket.Unauthorized {
+			// This is not a repository that cannot be read: the forge says
+			// that the token is not valid. Such a token is not stored, and
+			// the one that may be stored stays.
+			return p.refused(fmt.Errorf("the token was not verified: Bitbucket took it for the account and then refused it for the repository %s: %w", r.Name(), err))
+		}
 		if err != nil {
 			missed = append(missed, miss{r, err})
 			continue
@@ -110,21 +100,8 @@ func (p *program) runAuth(args []string) int {
 		stored = true
 		return nil
 	})
-	var ke *credential.KeychainError
-	switch {
-	case err == nil:
-	case stored:
-		// The two stores cannot be changed in one step.
-		fmt.Fprintf(p.stderr, "hardline: the token is stored in the Keychain, but the configuration was not updated: %v\n", err)
-		fmt.Fprintln(p.stderr, "Run hardline auth again to record the identities.")
-		return exitFailure
-	case attempted && errors.As(err, &ke) && ke.Uncertain:
-		fmt.Fprintf(p.stderr, "hardline: %v\n", err)
-		fmt.Fprintln(p.stderr, "The configuration was not changed. The Keychain may hold the new token or the earlier one.")
-		fmt.Fprintln(p.stderr, "Run hardline doctor to see whether the stored token works, or run hardline auth again.")
-		return exitFailure
-	default:
-		return p.refused(err)
+	if err != nil {
+		return p.notBound(err, attempted, stored)
 	}
 
 	fmt.Fprintf(p.stdout, "Bitbucket accepts the token for the account %s.\n", viewer)
@@ -153,6 +130,36 @@ func (p *program) runAuth(args []string) int {
 	return exitFailure
 }
 
+// notBound reports a failure of the last step of auth, the store of the
+// token and the write of the identities, and says exactly which of the two
+// was done.
+func (p *program) notBound(err error, attempted, stored bool) int {
+	var ke *credential.KeychainError
+	switch {
+	case errors.Is(err, config.ErrUnverified):
+		// Everything was done, and the written file could not be read back.
+		fmt.Fprintf(p.stderr, "hardline: %v\n", err)
+		if stored {
+			fmt.Fprintln(p.stderr, "The token is stored in the Keychain and the identities are written to the configuration.")
+		} else {
+			fmt.Fprintln(p.stderr, "The identities are written to the configuration.")
+		}
+		fmt.Fprintln(p.stderr, "Check the result with: hardline doctor")
+		return exitFailure
+	case stored:
+		// The two stores cannot be changed in one step.
+		fmt.Fprintf(p.stderr, "hardline: the token is stored in the Keychain, but the configuration was not updated: %v\n", err)
+		fmt.Fprintln(p.stderr, "Run hardline auth again to record the identities.")
+		return exitFailure
+	case attempted && errors.As(err, &ke) && ke.Uncertain:
+		fmt.Fprintf(p.stderr, "hardline: %v\n", err)
+		fmt.Fprintln(p.stderr, "The configuration was not changed. The Keychain may hold the new token or the earlier one.")
+		fmt.Fprintln(p.stderr, "Run hardline doctor to see whether the stored token works, or run hardline auth again.")
+		return exitFailure
+	}
+	return p.refused(err)
+}
+
 func repositoryOf(cfg *config.Config, alias string) (config.Repository, bool) {
 	for _, r := range cfg.Repositories() {
 		if r.Alias() == alias {
@@ -170,14 +177,37 @@ func (p *program) readToken() (credential.Secret, error) {
 	if !ok || !term.IsTerminal(int(file.Fd())) {
 		return credential.Read(p.stdin)
 	}
-	fmt.Fprint(p.stderr, "Bitbucket API token (it is not shown): ")
-	line, err := term.ReadPassword(int(file.Fd()))
-	fmt.Fprintln(p.stderr)
-	switch {
-	case err != nil:
-		return credential.Secret{}, errors.New("the token could not be read from the terminal")
-	case len(line) == 0:
-		return credential.Secret{}, credential.ErrNoInput
+	// The terminal is set to hand over every key and to show none. Left to
+	// collect the line itself, it takes no more than 1024 bytes on macOS,
+	// which is less than a token may have.
+	fd := int(file.Fd())
+	state, err := term.MakeRaw(fd)
+	if err != nil {
+		return credential.Secret{}, errors.New("the terminal could not be set to hide the token")
 	}
-	return credential.Parse(string(line))
+	// A signal would end the command with the terminal as it is now, so the
+	// terminal is put back before the command ends. Ctrl-C needs none of
+	// this: it arrives as a key.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	over := make(chan struct{})
+	go func() {
+		select {
+		case <-signals:
+			term.Restore(fd, state)
+			fmt.Fprintln(p.stderr, "\nhardline: the command was interrupted\nNothing was changed.")
+			os.Exit(exitFailure)
+		case <-over:
+		}
+	}()
+	token, err := func() (credential.Secret, error) {
+		// The terminal is put back whatever happens here.
+		defer close(over)
+		defer signal.Stop(signals)
+		defer term.Restore(fd, state)
+		fmt.Fprint(p.stderr, "Bitbucket API token (it is not shown): ")
+		return credential.ReadTyped(file)
+	}()
+	fmt.Fprintln(p.stderr)
+	return token, err
 }

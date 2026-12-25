@@ -118,7 +118,7 @@ func TestCommandLine(t *testing.T) {
 		stderr string // a part of standard error, or "" for none at all
 	}{
 		"no command":          {nil, exitUsage, "", "Usage:"},
-		"unknown command":     {[]string{"merge"}, exitUsage, "", `unknown command "merge"`},
+		"unknown command":     {[]string{"merge"}, exitUsage, "", "there is no such command"},
 		"help":                {[]string{"help"}, exitOK, "Usage:", ""},
 		"help as a flag":      {[]string{"--help"}, exitOK, "Usage:", ""},
 		"help with more":      {[]string{"help", "init"}, exitUsage, "", "takes no arguments"},

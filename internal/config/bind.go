@@ -78,7 +78,7 @@ func Bind(snapshot *Config, found Bindings, commit func() error) error {
 	if same(next, current) {
 		return nil
 	}
-	return install(snapshot.path, data)
+	return install(current.location, data)
 }
 
 // AddBoundRepository adds one repository with its remote identity, in dry-run
@@ -104,7 +104,7 @@ func AddBoundRepository(snapshot *Config, alias, name, id string, allow []Action
 	if err != nil {
 		return err
 	}
-	return replace(snapshot.path, next)
+	return replace(current.location, next)
 }
 
 // CanAdd reports whether the alias and the repository are free in the
@@ -118,18 +118,28 @@ func (c *Config) CanAdd(alias, name string, allow []Action) error {
 }
 
 // reopen locks the configuration and reads it again. It returns ErrChanged
-// when the file no longer holds what snapshot holds.
+// when the file no longer holds what snapshot holds, or when the path of
+// snapshot leads to another place than the one snapshot was loaded from.
+//
+// The place matters as much as the content: the credential of a command was
+// chosen by the location of snapshot. The lock is taken there, the path has
+// to lead there still, and the caller writes there: to the location of the
+// configuration that reopen returns, which is the location of snapshot.
 func reopen(snapshot *Config) (unlock func(), current *Config, err error) {
 	if !supported {
 		return nil, nil, errUnsupported
 	}
 	// The directory is not created here: a configuration was loaded from it.
-	unlock, err = lockDir(directory(snapshot.path))
+	unlock, err = lockDir(directory(snapshot.location))
 	if err != nil {
 		return nil, nil, err
 	}
 	current, err = Load(snapshot.path)
-	if err == nil && !same(current, snapshot) {
+	switch {
+	case err != nil:
+	case current.location != snapshot.location:
+		err = fmt.Errorf("configuration %s: %w: the path leads to another place now", snapshot.path, ErrChanged)
+	case !same(current, snapshot):
 		err = fmt.Errorf("configuration %s: %w", snapshot.path, ErrChanged)
 	}
 	if err != nil {

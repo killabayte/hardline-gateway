@@ -477,9 +477,20 @@ func TestRepositoryAnswers(t *testing.T) {
 		body string
 		ok   bool
 	}{
-		"the repository":              {repository(repoID, name), true},
-		"its name in another case":    {repository(repoID, "WorkSpace/Disposable-REPO"), true},
-		"another repository":          {repository(repoID, "workspace/other"), false},
+		"the repository":           {repository(repoID, name), true},
+		"its name in another case": {repository(repoID, "WorkSpace/Disposable-REPO"), true},
+		"another repository":       {repository(repoID, "workspace/other"), false},
+		// Signs that are no letters of a repository name, and that a
+		// comparison without regard to case takes for s and k.
+		"a long s in the workspace":   {repository(repoID, "work\u017fpace/disposable-repo"), false},
+		"a long s in the name":        {repository(repoID, "workspace/di\u017fposable-repo"), false},
+		"a Kelvin sign":               {repository(repoID, "wor\u212aspace/disposable-repo"), false},
+		"a Kelvin sign, written out":  {repository(repoID, `wor\u212aspace/disposable-repo`), false},
+		"a dotless i":                 {repository(repoID, "workspace/d\u0131sposable-repo"), false},
+		"a wide letter":               {repository(repoID, "\uff57orkspace/disposable-repo"), false},
+		"a space at the end":          {repository(repoID, name+" "), false},
+		"a second slash":              {repository(repoID, name+"/"), false},
+		"a workspace of two dots":     {repository(repoID, "../disposable-repo"), false},
 		"another workspace":           {repository(repoID, "elsewhere/disposable-repo"), false},
 		"a longer name":               {repository(repoID, name+"-2"), false},
 		"no name":                     {`{"type": "repository", "uuid": "` + repoID + `"}`, false},

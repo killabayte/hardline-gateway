@@ -245,3 +245,105 @@ func TestSlot(t *testing.T) {
 		}
 	}
 }
+
+// slowly hands over one byte for each read, like a terminal that passes on
+// every key, and counts what was taken.
+type slowly struct {
+	data  []byte
+	taken int
+}
+
+func (s *slowly) Read(p []byte) (int, error) {
+	if s.taken == len(s.data) {
+		return 0, io.EOF
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	p[0] = s.data[s.taken]
+	s.taken++
+	return 1, nil
+}
+
+func TestReadTyped(t *testing.T) {
+	const following = "another-token-0123456789abcdefghijklmnop"
+	longest := strings.Repeat("Aa0-._~+/", 227) + "abc=="
+	if len(longest) != maxLength {
+		t.Fatalf("the longest token has %d characters", len(longest))
+	}
+	for name, tc := range map[string]struct {
+		keys string
+		want string // the token, when one is accepted
+		err  error
+		left string // what stays for the next reader of the terminal
+	}{
+		"ended by Enter":                {marker + "\r", marker, nil, ""},
+		"ended by a line feed":          {marker + "\n", marker, nil, ""},
+		"ended by Ctrl-D":               {marker + "\x04", marker, nil, ""},
+		"ended by the end of the input": {marker, marker, nil, ""},
+		// More than the 1024 bytes that a terminal collects on macOS.
+		"1023 signs":                        {longest[:1023] + "\r", longest[:1023], nil, ""},
+		"1024 signs":                        {longest[:1024] + "\r", longest[:1024], nil, ""},
+		"1200 signs":                        {longest[:1200] + "\r", longest[:1200], nil, ""},
+		"the longest token":                 {longest + "\r", longest, nil, ""},
+		"one sign too long":                 {longest + "a\r", "", ErrMalformed, ""},
+		"much too long":                     {strings.Repeat(longest, 5) + "\rnext", "", ErrMalformed, "next"},
+		"too long, then corrected":          {longest + "ab\x7f\x7f\r", longest, nil, ""},
+		"too long, then taken back further": {longest + "ab\x7f\x7f\x7f=\r", longest, nil, ""},
+		"what follows Enter is left alone":  {marker + "\r" + following + "\r", marker, nil, following + "\r"},
+		"a sign taken back":                 {marker + "x\x7f\r", marker, nil, ""},
+		"a sign taken back with backspace":  {marker + "x\x08\r", marker, nil, ""},
+		"more taken back than was typed":    {"ab\x7f\x7f\x7f\x7f" + marker + "\r", marker, nil, ""},
+		"everything taken back":             {following + "\x15" + marker + "\r", marker, nil, ""},
+		"nothing":                           {"", "", ErrNoInput, ""},
+		"Enter alone":                       {"\r", "", ErrNoInput, ""},
+		"typed and taken back":              {"abc\x15\r", "", ErrNoInput, ""},
+		"given up":                          {marker + "\x03", "", ErrInterrupted, ""},
+		"given up at once":                  {"\x03" + marker + "\r", "", ErrInterrupted, marker + "\r"},
+		"a short word":                      {"secret\r", "", ErrMalformed, ""},
+		"a space inside":                    {marker[:20] + " " + marker[20:] + "\r", "", ErrMalformed, ""},
+		"an arrow key":                      {marker + "\x1b[D\r", "", ErrMalformed, ""},
+		"a tabulator":                       {marker + "\t\r", "", ErrMalformed, ""},
+		"Ctrl-Z":                            {marker + "\x1a\r", "", ErrMalformed, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := &slowly{data: []byte(tc.keys)}
+			token, err := ReadTyped(in)
+			if err != tc.err || token.Reveal() != tc.want {
+				t.Errorf("ReadTyped = %v, and the token is the expected one: %v; want %v", err, token.Reveal() == tc.want, tc.err)
+			}
+			if left := string(in.data[in.taken:]); left != tc.left {
+				t.Errorf("%d bytes are left for the next reader, want %d", len(left), len(tc.left))
+			}
+			if err != nil && strings.Contains(err.Error(), marker[:12]) {
+				t.Errorf("the error repeats the input: %v", err)
+			}
+		})
+	}
+	t.Run("a terminal that fails", func(t *testing.T) {
+		token, err := ReadTyped(io.MultiReader(strings.NewReader(marker), failing{}))
+		if err == nil || !token.IsZero() || strings.Contains(err.Error(), "REASON") {
+			t.Errorf("ReadTyped = %v", err)
+		}
+	})
+	t.Run("a paste without end costs no memory", func(t *testing.T) {
+		// Ten megabytes and then Enter: all of it is read, a token's worth is kept.
+		in := io.MultiReader(io.LimitReader(repeated('a'), 10<<20), strings.NewReader("\r"))
+		if token, err := ReadTyped(in); err != ErrMalformed || !token.IsZero() {
+			t.Errorf("ReadTyped = %v, want ErrMalformed", err)
+		}
+	})
+}
+
+type failing struct{}
+
+func (failing) Read([]byte) (int, error) { return 0, errors.New("REASON of the terminal") }
+
+type repeated byte
+
+func (e repeated) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = byte(e)
+	}
+	return len(p), nil
+}

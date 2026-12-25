@@ -147,7 +147,7 @@ func (c *Client) Repository(ctx context.Context, name string) (string, error) {
 		return "", err
 	}
 	// The answer has to be about the repository that was asked for.
-	if repository.Type != "repository" || !identity.MatchString(repository.UUID) || !strings.EqualFold(repository.FullName, name) {
+	if repository.Type != "repository" || !identity.MatchString(repository.UUID) || !sameName(repository.FullName, name) {
 		return "", &Error{Kind: Malformed}
 	}
 	return strings.ToLower(repository.UUID), nil
@@ -155,6 +155,18 @@ func (c *Client) Repository(ctx context.Context, name string) (string, error) {
 
 func validPart(s string) bool {
 	return namePart.MatchString(s) && s != "." && s != ".."
+}
+
+// sameName reports whether the name in an answer is the name that was asked
+// for, in whatever case.
+//
+// The answer has to be a name by the same rule as the request before the two
+// are compared. A comparison that ignores case would otherwise take signs
+// from other alphabets for letters of this one: U+017F for an s, U+212A for
+// a k.
+func sameName(answered, asked string) bool {
+	workspace, slug, ok := strings.Cut(answered, "/")
+	return ok && validPart(workspace) && validPart(slug) && strings.EqualFold(answered, asked)
 }
 
 // get sends one GET request to a path of the origin and decodes the answer,

@@ -31,6 +31,9 @@ var ErrMalformed = errors.New("not a well-formed token: a token is one line of 1
 // ErrNoInput reports that a token was asked for and nothing was given.
 var ErrNoInput = errors.New("no token was given")
 
+// ErrInterrupted reports that the owner left the prompt with Ctrl-C.
+var ErrInterrupted = errors.New("no token was given: the prompt was interrupted")
+
 const redacted = "[redacted]"
 
 // Secret holds a token.
@@ -68,6 +71,68 @@ func Read(r io.Reader) (Secret, error) {
 		return Secret{}, ErrNoInput
 	}
 	return Parse(text)
+}
+
+// ReadTyped reads a token that is typed or pasted at a terminal which hands
+// over every key as it comes and shows none of them.
+//
+// A terminal that collects a line itself takes no more than 1024 bytes of it
+// on macOS, less than a token may have, so the line is collected here. It
+// ends at Enter or Ctrl-D. Backspace takes the last sign back and Ctrl-U all
+// of them; Ctrl-C gives up. A line that is longer than a token is read to its
+// end and refused: no part of it is taken for a token, and none is left for
+// the program that reads the terminal next.
+func ReadTyped(r io.Reader) (Secret, error) {
+	const (
+		interrupt  = 0x03 // Ctrl-C
+		endOfInput = 0x04 // Ctrl-D
+		backspace  = 0x08
+		kill       = 0x15 // Ctrl-U
+		del        = 0x7f
+	)
+	line := make([]byte, 0, maxLength)
+	beyond := 0 // signs after the longest token, which are counted and not kept
+	var key [1]byte
+read:
+	for {
+		n, err := r.Read(key[:])
+		switch {
+		case n == 0 && err == io.EOF:
+			break read
+		case n == 0 && err != nil:
+			return Secret{}, errors.New("the token could not be read from the terminal")
+		case n == 0:
+			continue
+		}
+		switch key[0] {
+		case '\r', '\n', endOfInput:
+			break read
+		case interrupt:
+			return Secret{}, ErrInterrupted
+		case kill:
+			line, beyond = line[:0], 0
+		case backspace, del:
+			switch {
+			case beyond > 0:
+				beyond--
+			case len(line) > 0:
+				line = line[:len(line)-1]
+			}
+		default:
+			if len(line) < maxLength {
+				line = append(line, key[0])
+			} else {
+				beyond++
+			}
+		}
+	}
+	switch {
+	case beyond > 0:
+		return Secret{}, ErrMalformed
+	case len(line) == 0:
+		return Secret{}, ErrNoInput
+	}
+	return Parse(string(line))
 }
 
 // Reveal returns the token itself. It is for the two places that hand the

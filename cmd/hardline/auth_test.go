@@ -57,6 +57,7 @@ type forge struct {
 	repositories map[string]string // WORKSPACE/NAME in lower case to its identity
 	status       map[string]int    // a path to the status it answers with
 	before       func(path string) // runs before each answer
+	more         map[string]string // further tokens of the first account
 }
 
 func startForge(t *testing.T, repositories map[string]string) *forge {
@@ -76,6 +77,11 @@ func (f *forge) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	hostile := `{"type": "error", "error": {"message": "` + remoteText + ` ` + r.Header.Get("Authorization") + `"}}`
 	accounts := map[string]string{"Bearer " + marker: actorID, "Bearer " + stranger: strangerID}
+	f.mu.Lock()
+	for token := range f.more {
+		accounts["Bearer "+token] = actorID
+	}
+	f.mu.Unlock()
 	account, known := accounts[r.Header.Get("Authorization")]
 	switch {
 	case status != 0:
@@ -414,6 +420,20 @@ func TestAuthRefusesAndChangesNothing(t *testing.T) {
 		"another, with more to bind": {document("keychain", actorID, map[string]entry{"trial": {Repository: "workspace/disposable-repo"}}), stranger, nil, "belongs to another account", []string{"/2.0/user"}},
 		"two names for one repository": {unboundTwo(), marker, sameIdentity, "is the identity that", []string{
 			"/2.0/user", "/2.0/repositories/Workspace/Other", "/2.0/repositories/workspace/disposable-repo"}},
+		// The account answers, one repository answers, and then the forge
+		// says that the token is not valid. That is no repository that
+		// cannot be read: the token is refused and the earlier one stays.
+		"a token that a repository refuses": {unboundTwo(), marker,
+			func(f *forge) { f.status["/2.0/repositories/workspace/disposable-repo"] = 401 },
+			"refused it for the repository workspace/disposable-repo: Bitbucket did not accept the token (status 401)", []string{
+				"/2.0/user", "/2.0/repositories/Workspace/Other", "/2.0/repositories/workspace/disposable-repo"}},
+		"a token that the first repository refuses": {unboundTwo(), marker,
+			func(f *forge) { f.status["/2.0/repositories/Workspace/Other"] = 401 },
+			"the token was not verified", []string{"/2.0/user", "/2.0/repositories/Workspace/Other"}},
+		"a bound account and a token that a repository refuses": {
+			document("keychain", actorID, map[string]entry{"other": {Repository: "workspace/other"}, "trial": {Repository: "workspace/disposable-repo", RepositoryID: trialID}}),
+			marker, func(f *forge) { f.status["/2.0/repositories/workspace/other"] = 401 },
+			"the token was not verified", []string{"/2.0/user", "/2.0/repositories/workspace/other"}},
 		"a name for a repository that is bound": {
 			document("keychain", actorID, map[string]entry{"other": {Repository: "workspace/other"}, "trial": {Repository: "workspace/disposable-repo", RepositoryID: trialID}}),
 			marker, sameIdentity, `is the identity that "other" already has`, []string{"/2.0/user", "/2.0/repositories/workspace/other"}},

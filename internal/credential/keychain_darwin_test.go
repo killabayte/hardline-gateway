@@ -2,7 +2,9 @@ package credential
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,6 +113,40 @@ func TestKeychainNative(t *testing.T) {
 	mustSave(two, longest)
 	mustLoad(two, longest)
 	mustLoad(one, third)
+	// A token of hexadecimal digits alone is a token like any other.
+	digits := "0123456789abcdef0123456789abcdef"
+	mustSave(one, digits)
+	mustLoad(one, digits)
+
+	// What is in the item and was not put there by Hardline is refused
+	// here, before any request. The tool prints a value with a sign that is
+	// not printable as hexadecimal digits, which look like a token.
+	odd := in(file, "/Users/someone/three/config.json")
+	put := func(option, value string) {
+		t.Helper()
+		args := []string{"add-generic-password", "-U", "-s", service, "-a", odd.account, option, value, file}
+		if out, err := exec.Command(securityTool, args...).CombinedOutput(); err != nil {
+			t.Fatalf("security add-generic-password: %v\n%s", err, out)
+		}
+	}
+	for name, item := range map[string][2]string{
+		"eight bytes with a line feed":    {"-X", hex.EncodeToString([]byte("invalid\n"))},
+		"a stored token with a line feed": {"-X", hex.EncodeToString([]byte(stored + marker + "\n"))},
+		"a stored token with a tabulator": {"-X", hex.EncodeToString([]byte(stored + marker[:30] + "\t" + marker[30:]))},
+		"a token without the word":        {"-w", marker},
+		"hexadecimal digits":              {"-w", digits},
+		"the word alone":                  {"-w", stored},
+		"the word twice":                  {"-w", stored + stored + marker},
+	} {
+		put(item[0], item[1])
+		if token, err := odd.Load(ctx); !errors.Is(err, ErrStoredMalformed) || !token.IsZero() {
+			t.Errorf("Load of %s = %v, want ErrStoredMalformed", name, err)
+		}
+	}
+	// The same item holds a token again once Hardline has stored one.
+	mustSave(odd, second)
+	mustLoad(odd, second)
+	mustLoad(one, digits)
 
 	if list := searchList(t); list != before {
 		t.Errorf("the search list changed:\n%s", list)
@@ -152,7 +188,7 @@ func TestKeychainHandsTheTokenOverOnStandardInputOnly(t *testing.T) {
 	if args := record("args"); args != "-i\n" {
 		t.Errorf("the arguments of the tool = %q, want only -i", args)
 	}
-	want := `add-generic-password -U -s hardline -a ` + slot("/x/config.json") + ` -l "Hardline: Bitbucket Cloud API token" -w "` + marker + `"` + "\n"
+	want := `add-generic-password -U -s hardline -a ` + slot("/x/config.json") + ` -l "Hardline: Bitbucket Cloud API token" -w "hardline-token:` + marker + `"` + "\n"
 	if input := record("input"); input != want {
 		t.Errorf("the input of the tool = %q, want %q", input, want)
 	}
@@ -166,7 +202,7 @@ func TestKeychainHandsTheTokenOverOnStandardInputOnly(t *testing.T) {
 }
 
 func TestKeychainReadsThroughArgumentsWithoutASecret(t *testing.T) {
-	tool, record := stand(t, `printf '%s\n' "`+marker+`"`)
+	tool, record := stand(t, `printf '%s\n' "hardline-token:`+marker+`"`)
 	k := &keychain{account: slot("/x/config.json"), tool: tool, limit: 10 * time.Second}
 	token, err := k.Load(context.Background())
 	if err != nil || token.Reveal() != marker {
@@ -261,16 +297,23 @@ func TestKeychainFailures(t *testing.T) {
 // The tool says it succeeded and prints something that is not a token.
 func TestKeychainRefusesWhatIsNotAToken(t *testing.T) {
 	for name, script := range map[string]string{
-		"nothing":              `exit 0`,
-		"an empty line":        `echo`,
-		"two lines":            `printf '%s\n%s\n' "` + marker + `" "` + second + `"`,
-		"a second, empty line": `printf '%s\n\n' "` + marker + `"`,
-		"a token in words":     `echo "password: ` + marker + `"`,
-		"a token in spaces":    `echo " ` + marker + ` "`,
+		"nothing":                `exit 0`,
+		"an empty line":          `echo`,
+		"two lines":              `printf '%s\n%s\n' "` + stored + marker + `" "` + stored + second + `"`,
+		"a second, empty line":   `printf '%s\n\n' "` + stored + marker + `"`,
+		"a token in words":       `echo "password: ` + stored + marker + `"`,
+		"a token in spaces":      `echo " ` + stored + marker + ` "`,
+		"a space after the word": `echo "` + stored + ` ` + marker + `"`,
 		"hexadecimal of a value with other signs": `echo "0x41424344454647484950 \"ABCDEFGHIP\""`,
-		"a megabyte":        `head -c 1048576 /dev/zero | tr '\0' 'a'`,
-		"one sign too long": `printf '%02049d\n' 0`,
-		"a short word":      `echo secret`,
+		// What the real tool prints for the eight bytes "invalid" and a line feed.
+		"plain hexadecimal of a value with other signs": `echo 696e76616c69640a`,
+		"a token without the word":                      `echo "` + marker + `"`,
+		"the word alone":                                `echo "` + stored + `"`,
+		"the word twice":                                `echo "` + stored + stored + marker + `"`,
+		"the word in capitals":                          `echo "HARDLINE-TOKEN:` + marker + `"`,
+		"a megabyte":                                    `head -c 1048576 /dev/zero | tr '\0' 'a'`,
+		"one sign too long":                             `printf '` + stored + `%02049d\n' 0`,
+		"a short word":                                  `echo "` + stored + `secret"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			tool, _ := stand(t, script)
@@ -282,6 +325,40 @@ func TestKeychainRefusesWhatIsNotAToken(t *testing.T) {
 			}
 			clean(t, err)
 		})
+	}
+}
+
+// The token of the environment store never reaches the keychain tool, also
+// when it is the only variable of the process: to os/exec an environment
+// without entries must still be an environment, or the child inherits all.
+func TestKeychainToolNeverInheritsTheEnvironmentToken(t *testing.T) {
+	if flag.NArg() == 2 && flag.Arg(0) == "only-the-token" {
+		// This is the process whose environment is the token and nothing else.
+		if env := os.Environ(); len(env) != 1 || !strings.HasPrefix(env[0], Variable+"=") {
+			t.Fatalf("the environment has %d entries, want the token alone", len(env))
+		}
+		k := &keychain{account: slot("/x/config.json"), tool: flag.Arg(1), limit: 10 * time.Second}
+		if token, err := k.Load(context.Background()); err != nil || token.Reveal() != marker {
+			t.Fatalf("Load = %v", err)
+		}
+		token, _ := Parse(third)
+		if err := k.Save(context.Background(), token); err != nil {
+			t.Fatalf("Save = %v", err)
+		}
+		return
+	}
+	tool, record := stand(t, `{ echo run; env; } >> "$(dirname "$0")/runs"; if [ "$1" = -i ]; then cat > /dev/null; else printf '%s\n' "`+stored+marker+`"; fi`)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestKeychainToolNeverInheritsTheEnvironmentToken$", "-test.v", "--", "only-the-token", tool)
+	cmd.Env = []string{Variable + "=" + second}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the process with the token alone failed: %v\n%s", err, out)
+	}
+	runs := record("runs")
+	if strings.Count(runs, "run\n") != 2 {
+		t.Fatalf("the tool ran %d times, want once to read and once to store", strings.Count(runs, "run\n"))
+	}
+	if strings.Contains(runs, Variable) || strings.Contains(runs, second) {
+		t.Error("the tool inherited the token of the environment store")
 	}
 }
 
@@ -316,15 +393,15 @@ func clean(t *testing.T, err error) {
 
 // Whatever the tool prints, no more than a token's worth is kept.
 func TestOutputOfTheToolIsBounded(t *testing.T) {
-	out := &bounded{max: maxLength + 2}
+	out := &bounded{max: outputLimit}
 	chunk := []byte(strings.Repeat("a", 1000))
 	for range 10000 {
 		if n, err := out.Write(chunk); n != len(chunk) || err != nil {
 			t.Fatalf("Write = %d, %v: the tool must not be stopped by a full buffer", n, err)
 		}
 	}
-	if out.Len() != maxLength+2 || !out.overflow {
-		t.Errorf("%d bytes are kept of 10 MB, want %d and a note of the overflow", out.Len(), maxLength+2)
+	if out.Len() != outputLimit || !out.overflow {
+		t.Errorf("%d bytes are kept of 10 MB, want %d and a note of the overflow", out.Len(), outputLimit)
 	}
 	exact := &bounded{max: 4}
 	exact.Write([]byte("ab"))

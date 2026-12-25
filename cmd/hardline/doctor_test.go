@@ -273,9 +273,16 @@ func TestInitBindsARepositoryWhenTheAccountIsBound(t *testing.T) {
 	})
 }
 
+// dashed is a token that begins with a dash, which the rule for tokens
+// permits.
+const dashed = "-" + marker
+
 // The commands of the released executable, where no stand-in can be put in:
 // what they do before the first request.
 func TestAuthAndDoctorOfTheExecutable(t *testing.T) {
+	if _, err := credential.Parse(dashed); err != nil {
+		t.Fatalf("the dashed token is not a token: %v", err)
+	}
 	isolate(t)
 	path := configPath(t)
 	if code, _, stderr := command("init", "--config", path, "--repo", "trial=workspace/disposable-repo"); code != exitOK {
@@ -314,35 +321,62 @@ func TestAuthAndDoctorOfTheExecutable(t *testing.T) {
 		code  int
 		want  string
 	}{
-		"the token as an argument":              {"", nil, []string{"auth", marker}, exitUsage, "auth takes no argument"},
-		"the token after the configuration":     {"", nil, []string{"auth", "--config", path, marker}, exitUsage, "auth takes no argument"},
-		"the token after a joined flag":         {"", nil, []string{"auth", "--config=" + path, marker}, exitUsage, "auth takes no argument"},
-		"the token after two dashes":            {"", nil, []string{"auth", "--", marker}, exitUsage, "auth takes no argument"},
-		"a token flag":                          {"", nil, []string{"auth", "--token", marker}, exitUsage, "flag provided but not defined"},
-		"a joined token flag":                   {"", nil, []string{"auth", "--token=" + marker}, exitUsage, "flag provided but not defined"},
-		"an empty configuration path":           {marker, nil, []string{"auth", "--config", ""}, exitUsage, "--config needs a path"},
-		"the configuration twice":               {marker, nil, []string{"auth", "--config", path, "--config", path}, exitUsage, "given more than once"},
-		"no configuration":                      {marker, nil, []string{"auth", "--config", path + ".missing"}, exitFailure, "does not exist"},
-		"a malformed token on standard input":   {"not a token\n", nil, []string{"auth", "--config", path}, exitFailure, onKeychain("not a well-formed token")},
-		"nothing on standard input":             {"", nil, []string{"auth", "--config", path}, exitFailure, onKeychain("no token was given")},
-		"two lines on standard input":           {marker + "\n" + stranger + "\n", nil, []string{"auth", "--config", path}, exitFailure, onKeychain("not a well-formed token")},
-		"the environment store without a token": {marker, []string{credential.Variable + "="}, []string{"auth", "--config", envPath}, exitFailure, "HARDLINE_BITBUCKET_TOKEN is not set"},
-		"the environment store, malformed":      {"", []string{credential.Variable + "=" + marker + " "}, []string{"auth", "--config", envPath}, exitFailure, "not a well-formed token"},
-		"doctor with an argument":               {"", nil, []string{"doctor", "now"}, exitUsage, "unexpected argument"},
-		"doctor with an empty path":             {"", nil, []string{"doctor", "--config", ""}, exitUsage, "--config needs a path"},
+		"the token as an argument":          {"", nil, []string{"auth", marker}, exitUsage, "auth: it takes no argument"},
+		"the token after the configuration": {"", nil, []string{"auth", "--config", path, marker}, exitUsage, "auth: it takes no argument"},
+		"the token after a joined flag":     {"", nil, []string{"auth", "--config=" + path, marker}, exitUsage, "auth: it takes no argument"},
+		"the token after two dashes":        {"", nil, []string{"auth", "--", marker}, exitUsage, "auth: it takes no argument"},
+		"a token flag":                      {"", nil, []string{"auth", "--token", marker}, exitUsage, "its only option is --config PATH"},
+		"a joined token flag":               {"", nil, []string{"auth", "--token=" + marker}, exitUsage, "its only option is --config PATH"},
+		// A token may begin with a dash, and then it looks like an option.
+		"a token that begins with a dash":            {"", nil, []string{"auth", dashed}, exitUsage, "its only option is --config PATH"},
+		"such a token after the configuration":       {"", nil, []string{"auth", "--config", path, dashed}, exitUsage, "its only option is --config PATH"},
+		"a token that begins with two dashes":        {"", nil, []string{"auth", "-" + dashed}, exitUsage, "its only option is --config PATH"},
+		"a token with a sign of equality":            {"", nil, []string{"auth", dashed + "=="}, exitUsage, "its only option is --config PATH"},
+		"a token as a second configuration":          {"", nil, []string{"auth", "--config", path, "--config", marker}, exitUsage, "--config is given more than once"},
+		"a token as a second, joined configuration":  {"", nil, []string{"auth", "--config=" + path, "--config=" + marker}, exitUsage, "--config is given more than once"},
+		"a token as a second configuration, dashed":  {"", nil, []string{"auth", "--config", path, "-config", dashed}, exitUsage, "--config is given more than once"},
+		"a token before a configuration without one": {"", nil, []string{"auth", marker, "--config"}, exitUsage, "auth: it takes no argument"},
+		"an empty configuration path":                {marker, nil, []string{"auth", "--config", ""}, exitUsage, "--config needs a path"},
+		"an empty, joined configuration path":        {marker, nil, []string{"auth", "--config="}, exitUsage, "--config needs a path"},
+		"a configuration without a path":             {marker, nil, []string{"auth", "--config"}, exitUsage, "--config needs a path"},
+		"the configuration twice":                    {marker, nil, []string{"auth", "--config", path, "--config", path}, exitUsage, "given more than once"},
+		"no configuration":                           {marker, nil, []string{"auth", "--config", path + ".missing"}, exitFailure, "does not exist"},
+		"a malformed token on standard input":        {"not a token\n", nil, []string{"auth", "--config", path}, exitFailure, onKeychain("not a well-formed token")},
+		"nothing on standard input":                  {"", nil, []string{"auth", "--config", path}, exitFailure, onKeychain("no token was given")},
+		"two lines on standard input":                {marker + "\n" + stranger + "\n", nil, []string{"auth", "--config", path}, exitFailure, onKeychain("not a well-formed token")},
+		"the environment store without a token":      {marker, []string{credential.Variable + "="}, []string{"auth", "--config", envPath}, exitFailure, "HARDLINE_BITBUCKET_TOKEN is not set"},
+		"the environment store, malformed":           {"", []string{credential.Variable + "=" + marker + " "}, []string{"auth", "--config", envPath}, exitFailure, "not a well-formed token"},
+		"doctor with an argument":                    {"", nil, []string{"doctor", "now"}, exitUsage, "doctor: it takes no argument"},
+		"doctor with an empty path":                  {"", nil, []string{"doctor", "--config", ""}, exitUsage, "--config needs a path"},
+		"a token in place of the command":            {"", nil, []string{marker}, exitUsage, "there is no such command"},
+		"a dashed token in place of the command":     {"", nil, []string{dashed, "auth"}, exitUsage, "there is no such command"},
+		"doctor with a token":                        {"", nil, []string{"doctor", marker}, exitUsage, "doctor: it takes no argument"},
+		"doctor with a token after the path":         {"", nil, []string{"doctor", "--config", path, marker}, exitUsage, "doctor: it takes no argument"},
+		"doctor with a dashed token":                 {"", nil, []string{"doctor", dashed}, exitUsage, "its only option is --config PATH"},
+		"doctor with a token flag":                   {"", nil, []string{"doctor", "--token=" + marker}, exitUsage, "its only option is --config PATH"},
+		"doctor with a token as a second path":       {"", nil, []string{"doctor", "--config", path, "--config", marker}, exitUsage, "--config is given more than once"},
+		"doctor with a dashed token, joined":         {"", nil, []string{"doctor", "--config=" + path, "--config=" + dashed}, exitUsage, "--config is given more than once"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, stdout, stderr := execute(tc.stdin, tc.env, tc.args...)
 			if code != tc.code || stdout != "" || !strings.Contains(stderr, tc.want) {
 				t.Errorf("%v = %d, %q, %q; want %d and %q", tc.args[:1], code, stdout, stderr, tc.code, tc.want)
 			}
-			for _, secret := range []string{marker, stranger, marker[:20]} {
-				if strings.Contains(stdout+stderr, secret) {
+			for _, secret := range []string{marker, stranger, marker[:20], marker[len(marker)-20:]} {
+				if strings.Contains(stdout, secret) || strings.Contains(stderr, secret) {
 					t.Errorf("the output repeats a token:\n%s%s", stdout, stderr)
 				}
 			}
 		})
 	}
+	t.Run("help is still help", func(t *testing.T) {
+		for _, args := range [][]string{{"auth", "-h"}, {"auth", "--help"}, {"doctor", "-h"}, {"doctor", "--config", path, "--help"}} {
+			code, stdout, stderr := execute("", nil, args...)
+			if code != exitOK || stdout != "" || !strings.Contains(stderr, "Usage:") || strings.Contains(stderr, "hardline: ") {
+				t.Errorf("%v = %d, %q, %q", args, code, stdout, stderr)
+			}
+		}
+	})
 	t.Run("doctor reports what it finds and reads only", func(t *testing.T) {
 		code, stdout, stderr := execute("", []string{credential.Variable + "="}, "doctor", "--config", envPath)
 		if code != exitFailure || stderr != "" || !strings.Contains(stdout, "ok    configuration: "+envPath) || !strings.Contains(stdout, "FAIL  credential: the environment variable HARDLINE_BITBUCKET_TOKEN is not set") {

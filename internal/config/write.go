@@ -68,7 +68,9 @@ func AddRepository(path, alias, name string, allow []Action) error {
 	if missing {
 		return create(path, next)
 	}
-	return replace(path, next)
+	// Written at the location, under the name that the volume stores, so
+	// that no volume has a reason to spell the file anew.
+	return replace(cfg.location, next)
 }
 
 // checkNew checks what a command gives for a new repository.
@@ -119,7 +121,7 @@ func (c *Config) with(path, alias, name, id string, allow []Action) (*Config, er
 }
 
 func (c *Config) clone() *Config {
-	return &Config{path: c.path, account: c.account, repos: maps.Clone(c.repos)}
+	return &Config{path: c.path, location: c.location, account: c.account, repos: maps.Clone(c.repos)}
 }
 
 func empty() *Config {
@@ -224,9 +226,16 @@ func candidate(cfg *Config) ([]byte, error) {
 }
 
 // verify loads what was written, through the same checks as every reader.
+//
+// By now the configuration is in place. A failure here is therefore not a
+// failure to write, and it is reported as ErrUnverified, so that no caller
+// says that nothing was changed.
 func verify(path string) error {
-	_, err := Load(path)
-	return err
+	if _, err := Load(path); err != nil {
+		// The cause is given as text: it is not the outcome of the command.
+		return fmt.Errorf("%w: %v", ErrUnverified, err)
+	}
+	return nil
 }
 
 // The file as it is written. Loading does not use these types: it reads the

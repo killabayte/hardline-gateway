@@ -20,18 +20,9 @@ import (
 // configuration there is no token to look for, without a token no request,
 // and without the right account no repository is asked for.
 func (p *program) runDoctor(args []string) int {
-	flags := newFlags("doctor", p.stderr)
-	var configPath once
-	flags.Var(&configPath, "config", "")
-	if code, ok := parse(flags, args, p.stderr); !ok {
+	path, code, ok := p.configOnly("doctor", args)
+	if !ok {
 		return code
-	}
-	if configPath.given && configPath.value == "" {
-		return usageError(p.stderr, "--config needs a path")
-	}
-	path, err := configFile(configPath)
-	if err != nil {
-		return failure(p.stderr, err)
 	}
 
 	passed := func(check, detail string) { fmt.Fprintf(p.stdout, "ok    %s: %s\n", check, detail) }

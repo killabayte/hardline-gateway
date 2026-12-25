@@ -44,11 +44,14 @@ Commands:
   init     Create the private configuration. With --repo, add one repository
            to it, in dry-run mode, permitting the comma-separated ACTIONS.
   auth     Take your Bitbucket API token, check it with Bitbucket, store it
-           and bind the account and the repositories to their identities.
-           The token is typed at a prompt or read from standard input. It
-           is never an argument.
+           and bind the account and the repositories that are not bound yet
+           to their identities. The token is typed at a prompt or read from
+           standard input. It is never an argument. With the "env" store
+           auth asks for nothing and stores nothing: it checks the token in
+           HARDLINE_BITBUCKET_TOKEN and binds.
   doctor   Check the configuration, the token, the account and every
-           repository. It reads only and changes nothing.
+           repository, also the ones that are bound already. It reads only
+           and changes nothing.
   mcp      Serve the Model Context Protocol on standard input and output.
            An MCP client starts this command.
   version  Print the version.
@@ -58,8 +61,10 @@ Actions: comment, approve, request_changes, withdraw_approval,
 withdraw_request_changes, decline.
 
 Without --config the configuration is hardline/config.json in your user
-configuration directory. No command sets live mode: you enable it for a
-repository by editing the configuration.
+configuration directory. A configuration that you name with --config needs
+the same --config on every command, also on one that a message tells you to
+run: the stored token belongs to the place of its configuration. No command
+sets live mode: you enable it for a repository by editing the configuration.
 `
 
 // program is one run of the command: its streams, and how it reaches the
@@ -109,7 +114,8 @@ func (p *program) run(args []string) int {
 		}
 		return exitOK
 	}
-	return usageError(stderr, fmt.Sprintf("unknown command %q", command))
+	// The word is not repeated: a token may have been pasted in its place.
+	return usageError(stderr, "there is no such command")
 }
 
 func (p *program) runInit(args []string) int {
@@ -252,24 +258,85 @@ func (p *program) token(ctx context.Context, cfg *config.Config) (credential.Sec
 	return token, "Keychain", err
 }
 
-// vault returns the place of the token of the configuration in the Keychain.
+// vault returns the place of the token of the configuration in the
+// Keychain: the one of the location that the configuration was loaded from.
 func (p *program) vault(cfg *config.Config) (credential.Vault, error) {
-	location, err := config.Location(cfg.Path())
-	if err != nil {
-		return nil, err
-	}
-	return p.keychain(location)
+	return p.keychain(cfg.Location())
 }
 
-// refused reports a failure that left everything as it was.
+// refused reports a failure. Every failure but one left everything as it
+// was; the exception is a configuration that was written and could not be
+// read back.
 func (p *program) refused(err error) int {
 	fmt.Fprintf(p.stderr, "hardline: %v\n", err)
-	if errors.Is(err, config.ErrChanged) {
+	switch {
+	case errors.Is(err, config.ErrUnverified):
+		fmt.Fprintln(p.stderr, "The configuration was changed. Check it with: hardline doctor")
+	case errors.Is(err, config.ErrChanged):
 		fmt.Fprintln(p.stderr, "Nothing was changed. Run the command again.")
-	} else {
+	default:
 		fmt.Fprintln(p.stderr, "Nothing was changed.")
 	}
 	return exitFailure
+}
+
+// configOnly reads the command line of a command that deals with the token
+// and whose one option is --config. It returns the path of the
+// configuration. When it returns false the command is over and code is its
+// exit status.
+//
+// Whatever is on such a command line may be a token that was pasted there by
+// mistake. Nothing of it is repeated, in whatever place it stands: as an
+// argument, as an option that does not exist, or as the value of an option
+// that is refused. The flag package is not used here, because it prints
+// what it refuses.
+func (p *program) configOnly(command string, args []string) (path string, code int, ok bool) {
+	stop := func(problem string) (string, int, bool) {
+		return "", usageError(p.stderr, command+": "+problem), false
+	}
+	noArgument := "it takes no argument"
+	if command == "auth" {
+		noArgument += ": the token is typed at the prompt or read from standard input, never given on the command line"
+	}
+	given := false
+	for i := 0; i < len(args); i++ {
+		name, value, joined := strings.Cut(args[i], "=")
+		switch {
+		case args[i] == "--":
+			if i+1 < len(args) {
+				return stop(noArgument)
+			}
+		case args[i] == "-h", args[i] == "-help", args[i] == "--help":
+			fmt.Fprintf(p.stderr, "\n%s", usage)
+			return "", exitOK, false
+		case name == "--config", name == "-config":
+			if !joined {
+				if i+1 == len(args) {
+					return stop("--config needs a path")
+				}
+				i++
+				value = args[i]
+			}
+			if given {
+				return stop("--config is given more than once")
+			}
+			if value == "" {
+				return stop("--config needs a path")
+			}
+			path, given = value, true
+		case strings.HasPrefix(args[i], "-") && args[i] != "-":
+			return stop("its only option is --config PATH. What was given in its place is not repeated here, since it may be a secret")
+		default:
+			return stop(noArgument)
+		}
+	}
+	if !given {
+		var err error
+		if path, err = config.DefaultPath(); err != nil {
+			return "", failure(p.stderr, err), false
+		}
+	}
+	return path, exitOK, true
 }
 
 func runMCP(args []string, stderr io.Writer) int {
