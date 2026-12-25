@@ -323,41 +323,37 @@ func (s *section) contradicts() bool {
 	return (s.settled || s.noOld && s.noNew) && s.content || s.noOld && s.anyOld || s.noNew && s.anyNew
 }
 
-// made returns the file that a section made as its first line writes it,
-// with its side: plainly, or in quotes, which are not read. ok is false
-// where the first line does not tell its two paths apart: both are plain,
-// they differ, and no line below says where the first one ends.
-func (s *section) made() (to string, ok bool) {
+// made returns the file that a section with a path in quotes made, as its
+// first line writes it with its side: plainly, or in quotes, which are not
+// read. Only a quote tells the two paths of a first line apart: a path in
+// quotes ends with the first quote that no backslash stands before, and a
+// plain path has no quote. Two plain paths are not told apart by their
+// text: a name may hold the sign of a side itself.
+func (s *section) made() string {
 	rest := strings.TrimPrefix(s.header, "diff --git ")
-	if strings.HasPrefix(rest, `"`) {
-		// The first path is in quotes. It ends with the first quote that
-		// no backslash stands before.
-		for i := 1; i < len(rest); i++ {
-			switch rest[i] {
-			case '\\':
-				i++
-			case '"':
-				return strings.CutPrefix(rest[i+1:], " ")
-			}
+	if !strings.HasPrefix(rest, `"`) {
+		// The first path is plain: the second begins with the first quote.
+		return rest[max(strings.IndexByte(rest, '"'), 0):]
+	}
+	for i := 1; i < len(rest); i++ {
+		switch rest[i] {
+		case '\\':
+			i++
+		case '"':
+			return strings.TrimPrefix(rest[i+1:], " ")
 		}
-		return "", false
 	}
-	if at := strings.IndexByte(rest, '"'); at >= 0 {
-		// A plain path has no quote: the second path begins with it.
-		return rest[at:], true
+	return rest
+}
+
+// made returns the file that a section of a listed file made, written as
+// made writes it for a section. A file that is gone has its old name on
+// both sides of its first line.
+func (e entry) made() string {
+	if e.newPath == "" {
+		return "b/" + e.oldPath
 	}
-	from := s.renameFrom + s.copyFrom
-	named := from != ""
-	if !named {
-		// One path on both sides: each side is half of the line.
-		half := (len(rest) - 1) / 2
-		if half < len("a/") {
-			return "", false
-		}
-		from = rest[len("a/"):half]
-	}
-	to, ok = strings.CutPrefix(rest, "a/"+from+" ")
-	return to, ok && (named || to == "b/"+from)
+	return "b/" + e.newPath
 }
 
 // copied returns the path that a section with copy lines made. plainly is
@@ -415,16 +411,7 @@ func reconcile(entries []entry, sections []section, tail string) (forge.Comparis
 		if s.contradicts() {
 			return forge.Comparison{}, inconsistent
 		}
-		if to, ok := s.made(); ok {
-			// Two sections that make one file, by its name as written, are
-			// two patches for it: two with one first line, two copies to
-			// one path, a copy and a rename to it.
-			if made[to] {
-				return forge.Comparison{}, inconsistent
-			}
-			made[to] = true
-		}
-		of, listed := 0, false
+		of, listed, read := 0, false, true
 		switch {
 		case s.copyFrom != "":
 			// A copy is told before all else, also where a path of its
@@ -441,22 +428,38 @@ func reconcile(entries []entry, sections []section, tail string) (forge.Comparis
 			}
 			// What it made is in quotes, and is not read: it is one of the
 			// new files whose path git writes so.
-			unread++
+			read = false
 			copies++
-			continue
 		case s.quoted():
 			// What stands in quotes is not read.
-			unread++
-			continue
+			read = false
 		default:
 			of, listed = plain[s.header]
 		}
-		if _, twice := found[of]; !listed || twice {
+		// What the section made: the listed file that it is tied to, or,
+		// where it is not read, the second path of its first line as
+		// written. The text of a plain first line is not asked: the list
+		// says which file it is of.
+		var to string
+		switch _, twice := found[of]; {
+		case !read:
+			unread++
+			to = s.made()
+		case !listed || twice:
 			// A changed file that the list does not have, or two patches
 			// for one.
 			return forge.Comparison{}, inconsistent
+		default:
+			found[of] = s
+			to = entries[of].made()
 		}
-		found[of] = s
+		// Two sections that make one file are two patches for it, however
+		// each is tied to a file: two with one first line, two copies to
+		// one path, a copy and a rename to it.
+		if made[to] {
+			return forge.Comparison{}, inconsistent
+		}
+		made[to] = true
 	}
 	// A section in quotes can only be of a file whose path git writes so and
 	// that has no section yet. There are no more of them than of those
