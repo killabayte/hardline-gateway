@@ -25,6 +25,10 @@ type section struct {
 	hunks   int
 	added   int
 	removed int
+	// content: what follows the lines before the content has begun: a
+	// label, a note of content that is not text, a hunk, or a part of the
+	// first of them at the end of the diff.
+	content bool
 	// anyOld, anyNew: a hunk says that the side has a line, changed or not:
 	// one in its range, or the one that a range of no lines follows. Only
 	// the range 0,0 says of a side that it has none.
@@ -33,9 +37,9 @@ type section struct {
 	// headed: every line before the content arrived. A section that was cut
 	// short among those lines may lack what it would have said of its file.
 	headed bool
-	// settled: the lines say that there is no content to show: a rename of
-	// the whole content, or a file without content that was created or
-	// deleted.
+	// settled: the lines say that there is no content to show: a rename or
+	// a copy of the whole content, or a file without content that was
+	// created or deleted.
 	settled bool
 	// noOld, noNew: the index line names no content, or that of a file
 	// without content, on that side. Such a side has no line to lose or to
@@ -356,6 +360,8 @@ func (s *section) read(l *lines) error {
 	continues := func(part []byte) bool {
 		for _, line := range headerLines {
 			if begins(part, line.word, line.rest) && p.admits(line.kind) {
+				// No line before the content begins as the content does.
+				s.content = s.content || line.kind == ""
 				return true
 			}
 		}
@@ -373,12 +379,14 @@ func (s *section) read(l *lines) error {
 			break
 		}
 		if bytes.HasPrefix(line, fromLabel) {
+			s.content = true
 			if err := s.settle(p, false); err != nil {
 				return err
 			}
 			return s.readPatch(l)
 		}
 		if bytes.Equal(line, binaryPatch) || bytes.HasPrefix(line, binaryPrefix) {
+			s.content = true
 			if err := s.settle(p, false); err != nil {
 				return err
 			}
@@ -440,10 +448,11 @@ func (s *section) settle(p *preamble, ends bool) error {
 	}
 	// Where the lines say that there is no content to show, they say so
 	// whatever follows them: a file without content that was created or
-	// deleted, by the names of its content, and a rename of the whole
-	// content. Git writes a similarity of 100% also for content that
+	// deleted, by the names of its content, and a rename or a copy of the
+	// whole content. Git writes a similarity of 100% also for content that
 	// differs, the same lines in another order, and then with an index
-	// line. So a rename says it only where all of its lines arrived.
+	// line. So a rename or a copy says it only where all of its lines
+	// arrived: the section ends after them, or its content begins.
 	indexed := seen["index"]
 	s.noOld = indexed && (unborn(p.before) || empty(p.before))
 	s.noNew = indexed && (unborn(p.after) || empty(p.after))
@@ -452,8 +461,8 @@ func (s *section) settle(p *preamble, ends bool) error {
 		s.settled = indexed && unborn(p.before) && empty(p.after)
 	case s.deleted:
 		s.settled = indexed && empty(p.before) && unborn(p.after)
-	case renamed:
-		s.settled = similar && p.score == "100" && !indexed && !s.truncated
+	case renamed, copied:
+		s.settled = similar && p.score == "100" && !indexed && (!s.truncated || s.content)
 	}
 	if !ends {
 		s.headed = true
