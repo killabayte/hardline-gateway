@@ -28,11 +28,11 @@ func reason(t *testing.T, err error) forge.Reason {
 // answers.
 func compared(t *testing.T, entries []entry, diff string) (forge.Comparison, error) {
 	t.Helper()
-	sections, cut, err := parseDiff([]byte(diff))
+	sections, tail, err := parseDiff([]byte(diff))
 	if err != nil {
 		t.Fatalf("parseDiff: %v", err)
 	}
-	return reconcile(entries, sections, cut)
+	return reconcile(entries, sections, tail)
 }
 
 func gapsOf(c forge.Comparison) map[string][]forge.Gap {
@@ -157,6 +157,7 @@ func TestReconcile(t *testing.T) {
 	created := "diff --git a/n b/n\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+a\n"
 	deleted := "diff --git a/n b/n\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/n\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
 	renamed := "diff --git a/o b/n\nsimilarity index 100%\nrename from o\nrename to n\n"
+	copied := "diff --git a/o b/n\nsimilarity index 100%\ncopy from o\ncopy to n\n"
 	added := entry{status: forge.Added, newPath: "n", added: 1}
 	removed := entry{status: forge.Removed, oldPath: "n", removed: 1}
 	moved := entry{status: forge.Renamed, oldPath: "o", newPath: "n"}
@@ -195,6 +196,7 @@ func TestReconcile(t *testing.T) {
 		"a cut hunk whose count would differ": {[]entry{modified("one", 9, 9)}, "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1,3 +1,3 @@\n-a\n", 0, map[string][]forge.Gap{"one": {forge.Truncated}}},
 		"the end in the middle of a line":     {[]entry{modified("one", 1, 1)}, strings.TrimSuffix(one, "\n"), 0, map[string][]forge.Gap{"one": {forge.Truncated}}},
 		"the end in the next first line":      {[]entry{modified("one", 1, 1), modified("two", 1, 0)}, one + "diff --git a/two b", 0, map[string][]forge.Gap{"one": nil, "two": {forge.NoPatch}}},
+		"the end in a first line in quotes":   {[]entry{modified("one", 1, 1), modified(`q"x`, 1, 0)}, one + "diff --git \"a/q\\\"", 0, map[string][]forge.Gap{"one": nil, `q"x`: {forge.UnsupportedPath}}},
 		"lines that the patch does not show":  {[]entry{modified("s", 2, 0)}, "diff --git a/s b/s\nindex 1111111..2222222 100644\n", 0, map[string][]forge.Gap{"s": {forge.Truncated}}},
 		// A binary file whose section was cut before it said so looks like
 		// an empty one, and is not taken for one.
@@ -203,10 +205,25 @@ func TestReconcile(t *testing.T) {
 		"a rename cut before its change":      {[]entry{{status: forge.Renamed, oldPath: "o", newPath: "n"}}, "diff --git a/o b/n\nsimilarity index 90%\nrename from o\nrename to n\n", 0, map[string][]forge.Gap{"n": {forge.Truncated}}},
 		// A section that shows no content is whole as it stands. Where the
 		// list counts lines for its file, the content is what is missing.
-		"a mode alone where the list counts lines":   {[]entry{modified("s", 2, 1)}, "diff --git a/s b/s\nold mode 100644\nnew mode 100755\n", 0, map[string][]forge.Gap{"s": {forge.Truncated}}},
-		"a rename alone where the list counts lines": {[]entry{{status: forge.Renamed, oldPath: "o", newPath: "n", removed: 3}}, renamed, 0, map[string][]forge.Gap{"n": {forge.Truncated}}},
-		"a patch that is not UTF-8":                  {[]entry{modified("one", 1, 1)}, patch("one", "-\xff", "+b"), 0, map[string][]forge.Gap{"one": {forge.UnsupportedEncoding}}},
-		"a copy":                                     {[]entry{modified("n", 0, 0)}, "diff --git a/n b/n\nsimilarity index 100%\ncopy from o\ncopy to n\n", 0, map[string][]forge.Gap{"n": {forge.UnsupportedForm}}},
+		"a mode alone where the list counts lines": {[]entry{modified("s", 2, 1)}, "diff --git a/s b/s\nold mode 100644\nnew mode 100755\n", 0, map[string][]forge.Gap{"s": {forge.Truncated}}},
+		"a patch that is not UTF-8":                {[]entry{modified("one", 1, 1)}, patch("one", "-\xff", "+b"), 0, map[string][]forge.Gap{"one": {forge.UnsupportedEncoding}}},
+		// A copy names where it is from in its first line. The list has what
+		// it made as a new file.
+		"a copy":                  {[]entry{{status: forge.Added, newPath: "n"}}, copied, 0, map[string][]forge.Gap{"n": {forge.UnsupportedForm}}},
+		"a copy and its change":   {[]entry{{status: forge.Added, newPath: "n", added: 9}}, "diff --git a/o b/n\nsimilarity index 80%\ncopy from o\ncopy to n\nindex 1111111..2222222 100644\n--- a/o\n+++ b/n\n@@ -1 +1 @@\n-a\n+b\n", 0, map[string][]forge.Gap{"n": {forge.UnsupportedForm}}},
+		"a copy from and the end": {[]entry{{status: forge.Added, newPath: "n"}}, "diff --git a/o b/n\nsimilarity index 100%\ncopy from o\n", 0, map[string][]forge.Gap{"n": {forge.UnsupportedForm}}},
+		// A section that ends before it says what there is to show.
+		"a new file and no word of its content":       {[]entry{{status: forge.Added, newPath: "n"}}, "diff --git a/n b/n\nnew file mode 100644\n", 0, map[string][]forge.Gap{"n": {forge.Truncated}}},
+		"a deleted file and no word of its content":   {[]entry{{status: forge.Removed, oldPath: "n"}}, "diff --git a/n b/n\ndeleted file mode 100644\n", 0, map[string][]forge.Gap{"n": {forge.Truncated}}},
+		"a rename without its similarity":             {[]entry{moved}, "diff --git a/o b/n\nrename from o\nrename to n\n", 0, map[string][]forge.Gap{"n": {forge.Truncated}}},
+		"a rename from and the end":                   {[]entry{moved, modified("one", 1, 1)}, "diff --git a/o b/n\nsimilarity index 100%\nrename from o\n" + one, 0, map[string][]forge.Gap{"n": {forge.Truncated}, "one": nil}},
+		"a new file by its first lines, then the end": {[]entry{added}, "diff --git a/n b/n\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n", 0, map[string][]forge.Gap{"n": {forge.Truncated}}},
+		"fewer lines than the list counts, cut short": {[]entry{modified("one", 3, 0)}, "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1 +1,3 @@\n a\n+b\n+c\n@@ -9 +11,2 @@\n d\n", 0, map[string][]forge.Gap{"one": {forge.Truncated}}},
+		// A commit of another repository in the place of a file, which the
+		// list does not mark.
+		"a nested repository that is new":            {[]entry{added}, "diff --git a/n b/n\nnew file mode 160000\nindex 0000000..1111111\n--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+Subproject commit 1111111111111111111111111111111111111111\n", 0, map[string][]forge.Gap{"n": {forge.UnsupportedKind}}},
+		"a nested repository that moved":             {[]entry{modified("n", 1, 1)}, "diff --git a/n b/n\nindex 1111111..2222222 160000\n--- a/n\n+++ b/n\n@@ -1 +1 @@\n-Subproject commit 1111111111111111111111111111111111111111\n+Subproject commit 2222222222222222222222222222222222222222\n", 0, map[string][]forge.Gap{"n": {forge.UnsupportedKind}}},
+		"a file in the place of a nested repository": {[]entry{modified("n", 1, 1)}, "diff --git a/n b/n\nold mode 160000\nnew mode 100644\nindex 1111111..2222222\n--- a/n\n+++ b/n\n@@ -1 +1 @@\n-Subproject commit 1111111111111111111111111111111111111111\n+a\n", 0, map[string][]forge.Gap{"n": {forge.UnsupportedKind}}},
 		"a first line alone":                         {[]entry{modified("n", 0, 0)}, "diff --git a/n b/n\n", 0, map[string][]forge.Gap{"n": {forge.UnsupportedForm}}},
 		"a path in quotes":                           {[]entry{modified(`q"x`, 1, 1)}, quotedPatch, 0, map[string][]forge.Gap{`q"x`: {forge.UnsupportedPath}}},
 		"a path in quotes without its patch":         {[]entry{modified(`q"x`, 1, 1), modified("one", 1, 1)}, one, 0, map[string][]forge.Gap{`q"x`: {forge.UnsupportedPath}, "one": nil}},
@@ -245,11 +262,34 @@ func TestReconcile(t *testing.T) {
 		"labelled with a tabulator too many":       {[]entry{modified("one", 1, 1)}, strings.Replace(one, "--- a/one", "--- a/one\t", 1), forge.Inconsistent, nil},
 		"binary and listed as new":                 {[]entry{{status: forge.Added, newPath: "pic"}}, binary, forge.Inconsistent, nil},
 		"a cut patch of another status":            {[]entry{modified("n", 5, 0)}, "diff --git a/n b/n\nnew file mode 100644\n--- /dev/null\n+++ b/n\n@@ -0,0 +1,5 @@\n+a\n", forge.Inconsistent, nil},
-		"more patches in quotes than paths":        {[]entry{modified("one", 1, 1)}, one + quotedPatch, forge.Inconsistent, nil},
-		"two patches in quotes for one path":       {[]entry{modified(`q"x`, 1, 1)}, quotedPatch + quotedPatch, forge.Inconsistent, nil},
-		"a name outside ASCII written both ways":   {[]entry{modified("файл", 1, 1)}, nonASCIIPatch + patch("файл", "-a", "+b"), forge.Inconsistent, nil},
-		"such a name twice plainly":                {[]entry{modified("файл", 1, 1)}, patch("файл", "-a", "+b") + patch("файл", "-a", "+b"), forge.Inconsistent, nil},
-		"such a name plainly, counted otherwise":   {[]entry{modified("файл", 2, 1)}, patch("файл", "-a", "+b"), forge.Inconsistent, nil},
+		// A section that was cut short excuses what it lacks, and nothing of
+		// what it shows.
+		"more lines than the list counts, cut short": {[]entry{modified("one", 1, 0)}, "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1 +1,3 @@\n a\n+b\n+c\n@@ -9 +11,2 @@\n d\n", forge.Inconsistent, nil},
+		"the first label of another file, cut short": {[]entry{modified("one", 1, 1)}, "diff --git a/one b/one\nindex 1111111..2222222 100644\n--- a/other\n", forge.Inconsistent, nil},
+		"a rename from another name, cut short":      {[]entry{moved}, "diff --git a/o b/n\nsimilarity index 100%\nrename from other\n", forge.Inconsistent, nil},
+		// A section that says that there is no content to show is not cut
+		// short: lines that the list counts for its file contradict it.
+		"a rename alone where the list counts lines":    {[]entry{{status: forge.Renamed, oldPath: "o", newPath: "n", removed: 3}}, renamed, forge.Inconsistent, nil},
+		"an empty new file where the list counts lines": {[]entry{{status: forge.Added, newPath: "n", added: 2}}, "diff --git a/n b/n\nnew file mode 100644\nindex 0000000..e69de29\n", forge.Inconsistent, nil},
+		// The beginning of a further section, which no listed file can own.
+		"a cut first line of no listed file, beside a gap": {[]entry{modified("one", 1, 1), modified("pic", 0, 0)}, one + binary + "diff --git a/extra b/extra", forge.Inconsistent, nil},
+		"a cut first line of a file that has its section":  {[]entry{modified("one", 1, 1), modified("pic", 0, 0)}, one + binary + "diff --git a/one b/o", forge.Inconsistent, nil},
+		"a few signs of a first line and no file left":     {[]entry{modified("one", 1, 1), modified("pic", 0, 0)}, one + binary + "dif", forge.Inconsistent, nil},
+		"a cut first line in quotes and no file for it":    {[]entry{modified("one", 1, 1), modified("two", 1, 0)}, one + "diff --git \"a/tw", forge.Inconsistent, nil},
+		// Two sections with one first line in quotes.
+		"a path in quotes twice": {[]entry{modified(`q"x`, 1, 1), modified(`q\x`, 1, 1)}, quotedPatch + quotedPatch, forge.Inconsistent, nil},
+		// A copy that the list does not bear out.
+		"a copy of a file that is not listed":          {[]entry{{status: forge.Added, newPath: "m"}}, copied, forge.Inconsistent, nil},
+		"a copy to a file that is not new":             {[]entry{modified("n", 0, 0)}, copied, forge.Inconsistent, nil},
+		"a copy that names another file":               {[]entry{{status: forge.Added, newPath: "n"}}, strings.Replace(copied, "copy to n", "copy to m", 1), forge.Inconsistent, nil},
+		"a copy from another file than its first line": {[]entry{{status: forge.Added, newPath: "n"}}, strings.Replace(copied, "copy from o", "copy from p", 1), forge.Inconsistent, nil},
+		"a copy twice": {[]entry{{status: forge.Added, newPath: "n"}}, copied + copied, forge.Inconsistent, nil},
+		"a copy under the first line of a change": {[]entry{modified("n", 0, 0)}, "diff --git a/n b/n\nsimilarity index 100%\ncopy from o\ncopy to n\n", forge.Inconsistent, nil},
+		"more patches in quotes than paths":       {[]entry{modified("one", 1, 1)}, one + quotedPatch, forge.Inconsistent, nil},
+		"two patches in quotes for one path":      {[]entry{modified(`q"x`, 1, 1)}, quotedPatch + quotedPatch, forge.Inconsistent, nil},
+		"a name outside ASCII written both ways":  {[]entry{modified("файл", 1, 1)}, nonASCIIPatch + patch("файл", "-a", "+b"), forge.Inconsistent, nil},
+		"such a name twice plainly":               {[]entry{modified("файл", 1, 1)}, patch("файл", "-a", "+b") + patch("файл", "-a", "+b"), forge.Inconsistent, nil},
+		"such a name plainly, counted otherwise":  {[]entry{modified("файл", 2, 1)}, patch("файл", "-a", "+b"), forge.Inconsistent, nil},
 
 		// Two listed files that the same patch would fit.
 		"two files that expect one first line": {
@@ -363,6 +403,8 @@ func TestInventory(t *testing.T) {
 		"no type":                            {page(`{"status": "modified", "lines_added": 1, "lines_removed": 0, "old": ` + a + `, "new": ` + a + `}`), forge.Malformed, 0},
 		"no status":                          {page(`{"type": "diffstat", "lines_added": 1, "lines_removed": 0, "old": ` + a + `, "new": ` + a + `}`), forge.Malformed, 0},
 		"a status that is null":              {page(listedJSON("null", "1", "0", a, a)), forge.Malformed, 0},
+		"lines removed from a new file":      {page(listedJSON(`"added"`, "1", "1", "null", a)), forge.Malformed, 0},
+		"lines added to a file that is gone": {page(listedJSON(`"removed"`, "1", "1", a, "null")), forge.Malformed, 0},
 		"a status of a merge":                {page(listedJSON(`"merge conflict"`, "1", "0", a, a)), forge.Malformed, 0},
 		"a status in capitals":               {page(listedJSON(`"Modified"`, "1", "0", a, a)), forge.Malformed, 0},
 		"a status that is a number":          {page(listedJSON("1", "1", "0", a, a)), forge.Malformed, 0},
@@ -462,6 +504,52 @@ func TestInventoryAttributes(t *testing.T) {
 				t.Errorf("%s on the %s side: %+v, %v; want binary %v, kind %v", attributes, side, entries, err, want.binary, want.kind)
 			}
 		}
+	}
+}
+
+// An attribute is a word. What is none among them is no documented form, and
+// is not read as a word of no letters.
+func TestInventoryAttributesThatAreNone(t *testing.T) {
+	for _, attributes := range []string{`["link", null]`, `[null]`, `["link", 1]`, `["link", ["binary"]]`, `1`, `true`, `{"binary": true}`} {
+		var p inventory
+		body := page(listedJSON(`"modified"`, "1", "0", fileJSON("a", `, "attributes": `+attributes), fileJSON("a")))
+		if err := json.Unmarshal([]byte(body), &p); err != nil {
+			t.Fatalf("%s: %v", attributes, err)
+		}
+		if entries, err := p.entries(); reason(t, err) != forge.Malformed || entries != nil {
+			t.Errorf("%s: %+v, %v; want the refusal of a malformed answer", attributes, entries, err)
+		}
+	}
+}
+
+// The diff that git wrote for names in quotes, with the section of one of
+// them in the place of that of another: as many sections in quotes as the
+// list has such files, and one of them twice.
+func TestReconcileRefusesASectionInQuotesTwice(t *testing.T) {
+	data := testdata(t, "gaps.diff")
+	sections, _, err := parseDiff(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var quote, backslash []byte
+	for _, s := range sections {
+		if strings.Contains(s.header, `quo\"te.txt`) {
+			quote = s.raw
+		}
+		if strings.Contains(s.header, `back\\slash.txt`) {
+			backslash = s.raw
+		}
+	}
+	if quote == nil || backslash == nil {
+		t.Fatal("the fixture lacks the two sections")
+	}
+	entries := listedIn(t, "gaps.diffstat.json")
+	if _, err := compared(t, entries, string(data)); err != nil {
+		t.Fatalf("the fixture as it is: %v", err)
+	}
+	twice := bytes.Replace(data, quote, backslash, 1)
+	if comparison, err := compared(t, entries, string(twice)); reason(t, err) != forge.Inconsistent || comparison.Files != nil {
+		t.Errorf("one section in quotes twice: %v, want the refusal of a contradiction", err)
 	}
 }
 

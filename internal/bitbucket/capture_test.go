@@ -522,6 +522,20 @@ func TestInspectRefuses(t *testing.T) {
 		"both branches and a next page": {branches(func(s *scene) reply {
 			return ok(`{"values": [` + branchJSON(sourceBranch, s.source, repoID) + "," + branchJSON(targetBranch, s.target, repoID) + `], "next": "https://elsewhere.example/` + remote + `"}`)
 		}), forge.Unresolved, 0, 4},
+		// Both branches as they should be, on a page that says of itself
+		// that it is not the whole list.
+		"both branches on a second page": {branches(func(s *scene) reply {
+			return ok(`{"pagelen": 10, "page": 2, "size": 2, "previous": "https://api.bitbucket.org` + byIdentity + `refs/branches?page=1", "values": [` + branchJSON(sourceBranch, s.source, repoID) + "," + branchJSON(targetBranch, s.target, repoID) + `]}`)
+		}), forge.Malformed, 0, 4},
+		"both branches after a page before": {branches(func(s *scene) reply {
+			return ok(`{"previous": "https://elsewhere.example/` + remote + `", "values": [` + branchJSON(sourceBranch, s.source, repoID) + "," + branchJSON(targetBranch, s.target, repoID) + `]}`)
+		}), forge.Malformed, 0, 4},
+		"both branches of three": {branches(func(s *scene) reply {
+			return ok(`{"pagelen": 10, "page": 1, "size": 3, "values": [` + branchJSON(sourceBranch, s.source, repoID) + "," + branchJSON(targetBranch, s.target, repoID) + `]}`)
+		}), forge.Malformed, 0, 4},
+		"both branches on a page for one": {branches(func(s *scene) reply {
+			return ok(`{"pagelen": 1, "values": [` + branchJSON(sourceBranch, s.source, repoID) + "," + branchJSON(targetBranch, s.target, repoID) + `]}`)
+		}), forge.Malformed, 0, 4},
 		"a branch that is none": {tips(func(s *scene) []string {
 			return []string{strings.Replace(branchJSON(sourceBranch, s.source, repoID), `"type": "branch"`, `"type": "tag"`, 1), branchJSON(targetBranch, s.target, repoID)}
 		}), forge.Malformed, 0, 4},
@@ -1169,6 +1183,53 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 			t.Errorf("Capture = %v", err)
 		}
 		onlyOrigin(t, s.fixture, 6)
+	})
+	// A caller may give a cause of its own, which the transport hands on in
+	// the place of the error of the context. It may say anything.
+	t.Run("with a cause of its own, while the diff arrives", func(t *testing.T) {
+		s := newScene(t, "complete")
+		own := errors.New(remote + " https://elsewhere.example/" + marker)
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		s.set(s.diff(), reply{serve: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			io.WriteString(w, "diff --git a/one b/one\n")
+			w.(http.Flusher).Flush()
+			cancel(own)
+			<-r.Context().Done()
+		}})
+		captured, err := review.Capture(ctx, s.client, s.change())
+		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Interrupted || !errors.Is(err, context.Canceled) || errors.Is(err, own) || captured.Comparison.Files != nil {
+			t.Errorf("Capture = %v", err)
+		}
+		onlyOrigin(t, s.fixture, 6)
+	})
+	t.Run("with a cause of its own, before an answer", func(t *testing.T) {
+		s := newScene(t, "complete")
+		own := errors.New(remote + " https://elsewhere.example/" + marker)
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		s.set(s.diffstat(), reply{serve: func(w http.ResponseWriter, r *http.Request) {
+			cancel(own)
+			<-r.Context().Done()
+		}})
+		captured, err := review.Capture(ctx, s.client, s.change())
+		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Interrupted || !errors.Is(err, context.Canceled) || errors.Is(err, own) || captured.Comparison.Files != nil {
+			t.Errorf("Capture = %v", err)
+		}
+		onlyOrigin(t, s.fixture, 5)
+	})
+	t.Run("past a time with a cause of its own", func(t *testing.T) {
+		s := newScene(t, "complete")
+		own := errors.New(remote + " https://elsewhere.example/" + marker)
+		s.set(s.diffstat(), reply{serve: func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }})
+		ctx, cancel := context.WithTimeoutCause(context.Background(), time.Second, own)
+		defer cancel()
+		captured, err := review.Capture(ctx, s.client, s.change())
+		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Timeout || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, own) || captured.Comparison.Files != nil {
+			t.Errorf("Capture = %v", err)
+		}
+		onlyOrigin(t, s.fixture, 5)
 	})
 	t.Run("past its time", func(t *testing.T) {
 		s := newScene(t, "complete")

@@ -141,8 +141,8 @@ A capture is three steps: the pull request is inspected, its comparison is read,
 
 **The pin.** A pull request names its two commits by abbreviations. Each becomes a full identity in two independent ways, and both have to agree.
 
-1. `GET commit/ABBREVIATION` has to answer with a commit of the bound repository whose 40-character hash begins with the abbreviation.
-2. One request lists the two branches that the pull request names. The answer has to hold each of them exactly once, of the bound repository, on a single page, and each has to end at the commit from the first step.
+1. `GET commit/ABBREVIATION` has to answer with a commit of the bound repository whose 40-character hash begins with the abbreviation. A revision that the pull request gives in all 40 characters is taken as it is, without this request. The second step applies to it all the same.
+2. One request lists the two branches that the pull request names. The answer has to hold each of them exactly once, of the bound repository, and each has to end at the commit from the first step. The page has to be the first and the only one by all that it says of itself: no page before or after it, and no more branches in all than it holds.
 
 That the forge found one commit for an abbreviation is its word alone. The branch is the second witness. Both are read anew on each inspection. The pin holds the two full identities, the two branch names exactly as given, and the comparison semantics. A branch name is data: it appears in one request, as an escaped literal inside one encoded parameter, and never in a path. The effective base is not recorded in this release, and reading the comparison of a pin again is not claimed to select the same merge base.
 
@@ -154,22 +154,24 @@ That the forge found one commit for an abbreviation is its word alone. The branc
 
 | Observed | Outcome |
 | --- | --- |
-| A listed file without a patch. A patch cut short by the end of the diff or by the next section. Binary content. A stored large file, a nested repository or an attribute that is not known. A path that git writes in quotes. A patch that is not UTF-8. A copy. | A gap of that file, by its kind. |
-| A whole patch whose counts, status, rename or labels differ from the list. A patch for a file that is not listed, also one of which only the beginning arrived. Two patches for one file. Changes between two equal revisions. | Refused as inconsistent. |
+| A listed file without a patch. A patch cut short by the end of the diff or by the next section, in a hunk or among the lines before it. Binary content. A stored large file or an attribute that is not known. A nested repository, by the list or by the mode in its patch. A path that git writes in quotes. A patch that is not UTF-8. A copy, which the list has as a new file. | A gap of that file, by its kind. |
+| A whole patch whose counts, status, rename or labels differ from the list. What a patch that was cut short shows against the list: more lines than the list counts, another status, rename or label. Lines that the list counts for a file whose patch says that there is no content to show. A patch for a file that is not listed, also one of which only the beginning arrived, whatever else is missing. Two patches for one file, also two with the same first line in quotes. A copy that the list does not have as a new file. Changes between two equal revisions. | Refused as inconsistent. |
 | Two listed files that the same first line would fit. | Refused as ambiguous. |
-| Text that is not the grammar of a diff: lines beyond a hunk's counts, hunks out of order, a misplaced end-of-file marker, anything before the first section or after the last. | Refused as malformed. |
-| A list that is not in the documented form, not the first page or not the only page. | Refused as malformed, or as having several pages. |
+| Text that is not the grammar of a diff: lines beyond a hunk's counts, hunks out of order, a hunk that reads a line of a file that is not there or goes on past the last line of a side, a misplaced end-of-file marker, a similarity above 100%, a first line with a quote that is no path in quotes, anything before the first section or after the last. A part of a line at the end that can neither go on with its section nor begin another. | Refused as malformed. |
+| A list that is not in the documented form, not the first page or not the only page. Lines removed from a new file or added to one that is gone. An attribute that is no word. A page of branches that is not the whole list by what it says of itself. | Refused as malformed, or as having several pages. |
 | A revision that does not resolve, or that its branch does not confirm. | Refused as unresolved. |
 
-A count that differs because the patch was already found cut short is part of that gap and not a contradiction. An empty list with an empty diff is a complete comparison of no files.
+A patch that was cut short excuses what it lacks and nothing of what it shows. Fewer lines than the list counts are part of the gap. More lines, another name or another status are a contradiction, since nothing that is missing could take them back. The same holds among the lines before the content: a rename line without its partner at the end of a section is a cut, and one that another line follows is malformed. An empty list with an empty diff is a complete comparison of no files.
 
-A section without a hunk is whole only where there is no content to show: a file that changed in its mode alone, one that was renamed without a change, and a file without content that was created or deleted. Any other section that shows no content was cut short before it.
+A section without a hunk is whole only where it says itself that there is no content to show: a change of the mode alone, a rename with a similarity of 100%, and a file created or deleted whose `index` line names the content of an empty file. Any other section that shows no content was cut short before it and is a gap: a creation or deletion without that line, a rename without its similarity. A dissimilarity is the opposite of a similarity and is never taken for one.
+
+The diff may end in a part of a line. Where that part can go on with the last section, that section is cut short. Where it can only begin a further section, a listed file that has no section yet has to be able to own it. Otherwise it is a patch for a file that is not listed.
 
 **Limits.** A JSON answer may be 1 MiB and the diff 8 MiB. A larger one is refused. Paths are valid UTF-8 of at most 4096 bytes without an empty, `.` or `..` segment. They are the forge's text and are never opened on this machine.
 
 **Errors.** A refusal has one of a fixed set of reasons with a fixed text. It carries nothing that the forge sent: no body, header, address or decoding message. A caller that gave up gets the error of its context and no capture.
 
-All of this is tested against answers in the documented form with diffs that a local `git` wrote. What that cannot show about Bitbucket is listed in the [provider evidence](RESEARCH.md#what-capture-assumes).
+All of this is tested against answers in the documented form with diffs that a local `git` wrote. Capture refuses detectable conflicts between the pull request, the resolved commits, the branch tips, the list of changed files and the patches. Its interpretation of the resulting comparison depends on the documented, unverified provider assumptions. Agreement between these answers cannot independently establish equivalence to the comparison that Bitbucket displays. The assumptions, and which of them capture cannot notice to be wrong, are listed in the [provider evidence](RESEARCH.md#what-capture-assumes).
 
 ## Policy
 

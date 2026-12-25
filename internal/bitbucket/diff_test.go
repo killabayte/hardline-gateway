@@ -41,9 +41,9 @@ func listedIn(t *testing.T, name string) []entry {
 // that git itself counted.
 func TestParseDiffReadsWhatGitWrites(t *testing.T) {
 	data := testdata(t, "complete.diff")
-	sections, cut, err := parseDiff(data)
-	if err != nil || cut {
-		t.Fatalf("parseDiff: cut %v, %v", cut, err)
+	sections, tail, err := parseDiff(data)
+	if err != nil || tail != "" {
+		t.Fatalf("parseDiff: tail %q, %v", tail, err)
 	}
 	entries := listedIn(t, "complete.diffstat.json")
 	if len(sections) != len(entries) || len(sections) != 18 {
@@ -61,8 +61,8 @@ func TestParseDiffReadsWhatGitWrites(t *testing.T) {
 		if s.added != e.added || s.removed != e.removed {
 			t.Errorf("%s: %d added and %d removed, git counts %d and %d", s.header, s.added, s.removed, e.added, e.removed)
 		}
-		if s.created != (e.status == forge.Added) || s.deleted != (e.status == forge.Removed) || s.renamed != (e.status == forge.Renamed) {
-			t.Errorf("%s: created %v, deleted %v, renamed %v for a file that is %s", s.header, s.created, s.deleted, s.renamed, e.status)
+		if s.created != (e.status == forge.Added) || s.deleted != (e.status == forge.Removed) || (s.renameFrom != "") != (e.status == forge.Renamed) || !s.headed {
+			t.Errorf("%s: created %v, deleted %v, renamed from %q, headed %v for a file that is %s", s.header, s.created, s.deleted, s.renameFrom, s.headed, e.status)
 		}
 		joined = append(joined, s.raw...)
 	}
@@ -106,8 +106,8 @@ const (
 func TestParseDiffGrammar(t *testing.T) {
 	type want struct {
 		sections  int
-		truncated []int // the sections that are cut short
-		cut       bool
+		truncated []int  // the sections that are cut short
+		tail      string // the beginning of a further section that the diff ends in
 		grammar   bool
 	}
 	whole := func(n int) want { return want{sections: n} }
@@ -170,15 +170,15 @@ func TestParseDiffGrammar(t *testing.T) {
 		"one label and nothing":               {"diff --git a/one b/one\n--- a/one\n", want{sections: 1, truncated: []int{0}}},
 		"one label and the next section":      {"diff --git a/one b/one\n--- a/one\n" + second, want{sections: 2, truncated: []int{0}}},
 		"a hunk header and nothing":           {first + "@@ -1 +1 @@\n", want{sections: 1, truncated: []int{0}}},
-		"the end in the middle of a line":     {first + "@@ -1,2 +1,2 @@\n a\n-b\n+c", want{sections: 1, truncated: []int{0}, cut: true}},
-		"the end in the middle of the last":   {first + "@@ -1 +1 @@\n-a\n+b", want{sections: 1, truncated: []int{0}, cut: true}},
-		"the end in a hunk header":            {second + "@@ -5 +5", want{sections: 1, truncated: []int{0}, cut: true}},
-		"the end in a marker":                 {second + "\\ No newl", want{sections: 1, truncated: []int{0}, cut: true}},
-		"the end in the lines before a hunk":  {"diff --git a/one b/one\nindex 1111111..22", want{sections: 1, truncated: []int{0}, cut: true}},
-		"the end in the next first line":      {second + "diff --git a/three b/th", want{sections: 1, cut: true}},
-		"the end in the word of a first line": {second + "diff -", want{sections: 1, cut: true}},
-		"the end in the only first line":      {"diff --git a/one b/one", want{cut: true}},
-		"the end after a few signs":           {"dif", want{cut: true}},
+		"the end in the middle of a line":     {first + "@@ -1,2 +1,2 @@\n a\n-b\n+c", want{sections: 1, truncated: []int{0}}},
+		"the end in the middle of the last":   {first + "@@ -1 +1 @@\n-a\n+b", want{sections: 1, truncated: []int{0}}},
+		"the end in a hunk header":            {second + "@@ -5 +5", want{sections: 1, truncated: []int{0}}},
+		"the end in a marker":                 {second + "\\ No newl", want{sections: 1, truncated: []int{0}}},
+		"the end in the lines before a hunk":  {"diff --git a/one b/one\nindex 1111111..22", want{sections: 1, truncated: []int{0}}},
+		"the end in the next first line":      {second + "diff --git a/three b/th", want{sections: 1, tail: "diff --git a/three b/th"}},
+		"the end in the word of a first line": {second + "diff -", want{sections: 1, tail: "diff -"}},
+		"the end in the only first line":      {"diff --git a/one b/one", want{tail: "diff --git a/one b/one"}},
+		"the end after a few signs":           {"dif", want{tail: "dif"}},
 		"only a part of some other line":      {"index 1111111", refused},
 		"a part of a line that is no section": {"\x00", refused},
 
@@ -227,8 +227,40 @@ func TestParseDiffGrammar(t *testing.T) {
 		"a mode that is none":                           {"diff --git a/n b/n\nold mode 1006444\nnew mode 100755\n", refused},
 		"an index that is none":                         {"diff --git a/n b/n\nindex 1111111\n", refused},
 		"the same line twice":                           {"diff --git a/n b/n\nindex 1111111..2222222 100644\nindex 1111111..2222222 100644\n", refused},
-		"an old mode without a new one":                 {"diff --git a/n b/n\nold mode 100644\n", refused},
-		"a rename from without a rename to":             {"diff --git a/o b/n\nsimilarity index 100%\nrename from o\n", refused},
+		"an old mode without a new one":                 {"diff --git a/n b/n\nold mode 100644\n", want{sections: 1, truncated: []int{0}}},
+		"a rename from without a rename to":             {"diff --git a/o b/n\nsimilarity index 100%\nrename from o\n", want{sections: 1, truncated: []int{0}}},
+		// A section that ends before it says what there is to show is cut
+		// short. A file is without content, or a rename of the whole
+		// content, only where the section says so.
+		"a new file and no word of its content":     {"diff --git a/n b/n\nnew file mode 100644\n", want{sections: 1, truncated: []int{0}}},
+		"a deleted file and no word of its content": {"diff --git a/n b/n\ndeleted file mode 100644\n", want{sections: 1, truncated: []int{0}}},
+		"a rename without its similarity":           {"diff --git a/o b/n\nrename from o\nrename to n\n", want{sections: 1, truncated: []int{0}}},
+		"a rewrite and none of its content":         {"diff --git a/n b/n\ndissimilarity index 100%\n", want{sections: 1, truncated: []int{0}}},
+		"a similarity and the end":                  {"diff --git a/o b/n\nsimilarity index 100%\n", want{sections: 1, truncated: []int{0}}},
+		"a rename from and then the next section":   {"diff --git a/o b/n\nsimilarity index 100%\nrename from o\n" + second, want{sections: 2, truncated: []int{0}}},
+		"a rename from and a part of a line":        {"diff --git a/o b/n\nsimilarity index 100%\nrename from o\nrename t", want{sections: 1, truncated: []int{0}}},
+		// What a cut does not explain stays no diff.
+		"an old mode that another line follows":  {"diff --git a/n b/n\nold mode 100644\nindex 1111111..2222222\n", refused},
+		"a rename from that the content follows": {"diff --git a/o b/n\nrename from o\n--- a/o\n+++ b/n\n@@ -1 +1 @@\n-a\n+b\n", refused},
+		"a rename to without a rename from":      {"diff --git a/o b/n\nsimilarity index 100%\nrename to n\n", refused},
+		"a similarity of more than the whole":    {"diff --git a/o b/n\nsimilarity index 101%\nrename from o\nrename to n\n", refused},
+		"a similarity with a zero in front":      {"diff --git a/o b/n\nsimilarity index 099%\nrename from o\nrename to n\n", refused},
+		"a similarity and a dissimilarity":       {"diff --git a/o b/n\nsimilarity index 100%\ndissimilarity index 0%\nrename from o\nrename to n\n", refused},
+		// A hunk cannot read a line of a file that is not there, nor go on
+		// past the last line of a side.
+		"a line of a file that was not there":        {"diff --git a/n b/n\nnew file mode 100644\n--- /dev/null\n+++ b/n\n@@ -1 +1,2 @@\n existing\n+new\n", refused},
+		"a line kept of a file that is gone":         {"diff --git a/n b/n\ndeleted file mode 100644\n--- a/n\n+++ /dev/null\n@@ -1,2 +1 @@\n keep\n-gone\n", refused},
+		"two hunks of a new file":                    {"diff --git a/n b/n\nnew file mode 100644\n--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+a\n@@ -0,0 +3 @@\n+b\n", refused},
+		"a hunk after the last line of the old side": {first + "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n@@ -5,0 +6 @@\n+c\n", refused},
+		"a hunk after the last line of the new side": {first + "@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file\n@@ -6 +5,0 @@\n-c\n", refused},
+		// What the data ends in has to be the beginning of a line that may
+		// come there.
+		"something else after a hunk, and the end":      {second + "garbage", refused},
+		"a line more than the hunk counts, and the end": {second + "+extra", refused},
+		"a first line with a quote and no path":         {"diff --git \"\n", refused},
+		"a first line with a quote that does not close": {"diff --git \"a/q b/q\nindex 1111111..2222222 100644\n", refused},
+		"a first line with an escape that is none":      {"diff --git \"a/q\\x\" \"b/q\\x\"\n", refused},
+		"a first line with a quote in a plain path":     {"diff --git \"a/q\\\"x\" b/q\"x\n", refused},
 		"a rename to nothing":                           {"diff --git a/o b/n\nrename from o\nrename to \n", refused},
 		"new and deleted at once":                       {"diff --git a/n b/n\nnew file mode 100644\ndeleted file mode 100644\n", refused},
 		"new and renamed at once":                       {"diff --git a/o b/n\nnew file mode 100644\nrename from o\nrename to n\n", refused},
@@ -243,7 +275,7 @@ func TestParseDiffGrammar(t *testing.T) {
 		"line ends of another system":                   {strings.ReplaceAll(second, "\n", "\r\n"), refused},
 	} {
 		t.Run(name, func(t *testing.T) {
-			sections, cut, err := parseDiff([]byte(tc.diff))
+			sections, tail, err := parseDiff([]byte(tc.diff))
 			if tc.want.grammar {
 				if !errors.Is(err, errGrammar) || sections != nil {
 					t.Fatalf("parseDiff = %d sections, %v; want the refusal of the grammar", len(sections), err)
@@ -261,8 +293,8 @@ func TestParseDiffGrammar(t *testing.T) {
 				}
 				joined = append(joined, s.raw...)
 			}
-			if len(sections) != tc.want.sections || cut != tc.want.cut || !slices.Equal(truncated, tc.want.truncated) {
-				t.Errorf("parseDiff = %d sections, truncated %v, cut %v; want %d, %v, %v", len(sections), truncated, cut, tc.want.sections, tc.want.truncated, tc.want.cut)
+			if len(sections) != tc.want.sections || tail != tc.want.tail || !slices.Equal(truncated, tc.want.truncated) {
+				t.Errorf("parseDiff = %d sections, truncated %v, tail %q; want %d, %v, %q", len(sections), truncated, tail, tc.want.sections, tc.want.truncated, tc.want.tail)
 			}
 			// The sections are the diff, up to the part of a line that a cut
 			// left.

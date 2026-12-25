@@ -182,8 +182,9 @@ func (c *Client) resolve(ctx context.Context, named string) (string, error) {
 //
 // The request is narrowed to the two names. What counts is the answer: it
 // has to hold each of the two branches once, of the bound repository, and
-// nothing else, on one page. So a filter that the forge read otherwise than
-// it was meant gives a refusal and never another branch.
+// nothing else, on a page that is the first and the only one by all that it
+// says of itself. So a filter that the forge read otherwise than it was
+// meant gives a refusal and never another branch.
 func (c *Client) tips(ctx context.Context, source, target string) (map[string]string, error) {
 	filter := `name = "` + literal(source) + `" OR name = "` + literal(target) + `"`
 	var page struct {
@@ -197,7 +198,11 @@ func (c *Client) tips(ctx context.Context, source, target string) (map[string]st
 				} `json:"repository"`
 			} `json:"target"`
 		} `json:"values"`
-		Next *string `json:"next"`
+		Next     *string `json:"next"`
+		Previous *string `json:"previous"`
+		Page     *int64  `json:"page"`
+		Size     *int64  `json:"size"`
+		PageLen  *int64  `json:"pagelen"`
 	}
 	if err := c.get(ctx, byID(*c.repo)+"refs/branches", "q="+url.QueryEscape(filter), &page); err != nil {
 		return nil, refused(err)
@@ -207,6 +212,11 @@ func (c *Client) tips(ctx context.Context, source, target string) (map[string]st
 	}
 	if page.Next != nil {
 		return nil, &forge.Refusal{Reason: forge.Unresolved}
+	}
+	// Two branches on a page that is not the whole list show neither that
+	// they are the only ones of their names nor that they are all.
+	if !onlyPage(page.Previous, page.Page, page.Size, page.PageLen, len(*page.Values)) {
+		return nil, &forge.Refusal{Reason: forge.Malformed}
 	}
 	tips := map[string]string{}
 	for _, branch := range *page.Values {

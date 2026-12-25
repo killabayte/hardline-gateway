@@ -36,15 +36,15 @@ func (c *Client) Compare(ctx context.Context, pin forge.Pin) (forge.Comparison, 
 	if err != nil {
 		return forge.Comparison{}, refused(err)
 	}
-	sections, cut, err := parseDiff(raw)
+	sections, tail, err := parseDiff(raw)
 	if err != nil {
 		return forge.Comparison{}, &forge.Refusal{Reason: forge.Malformed}
 	}
 	// Two equal revisions differ in nothing.
-	if pin.Source == pin.Destination && (len(entries) > 0 || len(sections) > 0 || cut) {
+	if pin.Source == pin.Destination && (len(entries) > 0 || len(sections) > 0 || tail != "") {
 		return forge.Comparison{}, &forge.Refusal{Reason: forge.Inconsistent}
 	}
-	return reconcile(entries, sections, cut)
+	return reconcile(entries, sections, tail)
 }
 
 // inventory is one page of the list of changed files.
@@ -105,11 +105,10 @@ func (p *inventory) entries() ([]entry, error) {
 	if p.Next != nil {
 		return nil, &forge.Refusal{Reason: forge.ManyPages}
 	}
-	n := int64(len(*p.Values))
-	if p.Previous != nil || p.Page != nil && *p.Page != 1 || p.Size != nil && *p.Size != n || p.PageLen != nil && (*p.PageLen < 1 || *p.PageLen < n) {
+	if !onlyPage(p.Previous, p.Page, p.Size, p.PageLen, len(*p.Values)) {
 		return nil, malformed
 	}
-	entries := make([]entry, 0, n)
+	entries := make([]entry, 0, len(*p.Values))
 	olds, news := map[string]bool{}, map[string]bool{}
 	for _, v := range *p.Values {
 		if v.Type == nil || *v.Type != "diffstat" || v.Status == nil ||
@@ -129,6 +128,11 @@ func (p *inventory) entries() ([]entry, error) {
 			return nil, malformed
 		}
 		if (v.Old != nil) != wantOld || (v.New != nil) != wantNew {
+			return nil, malformed
+		}
+		// A file that was not there loses no line, and one that is gone
+		// gains none.
+		if e.status == forge.Added && e.removed > 0 || e.status == forge.Removed && e.added > 0 {
 			return nil, malformed
 		}
 		for _, side := range []struct {
@@ -168,6 +172,15 @@ func (p *inventory) entries() ([]entry, error) {
 	return entries, nil
 }
 
+// onlyPage reports whether a page of a list, which names no next page, says
+// nothing against being the whole list: no page before it, the first by its
+// number, as many values as the list has in all, and no more of them than a
+// page holds.
+func onlyPage(previous *string, page, size, pageLen *int64, values int) bool {
+	n := int64(values)
+	return previous == nil && (page == nil || *page == 1) && (size == nil || *size == n) && (pageLen == nil || *pageLen >= 1 && *pageLen >= n)
+}
+
 // validPath reports whether the text can be the path of a file in a
 // repository. It is not opened anywhere: the check keeps what is plainly
 // not a path out of the result.
@@ -196,9 +209,17 @@ func attributesOf(value jsontext.Value) ([]string, bool) {
 		}
 		return []string{one}, true
 	case '[':
-		var many []string
-		if json.Unmarshal(value, &many) != nil {
+		// Each element has to be a word: a null among them would be read as
+		// a word of no letters.
+		var elements []jsontext.Value
+		if json.Unmarshal(value, &elements) != nil {
 			return nil, false
+		}
+		many := make([]string, len(elements))
+		for i, element := range elements {
+			if element.Kind() != '"' || json.Unmarshal(element, &many[i]) != nil {
+				return nil, false
+			}
 		}
 		return many, true
 	default:
@@ -250,6 +271,37 @@ func (e entry) expected() string {
 	return "diff --git a/" + from + " b/" + to
 }
 
+// begins reports whether the first line of the section of the file can begin
+// with the text, which is what a diff that was cut short ends in.
+//
+// quoted asks for the line with a path in quotes. What stands in quotes is
+// not read, so such a line is told by what stands before its first quote.
+func (e entry) begins(part string, quoted bool) bool {
+	if !quoted {
+		return !e.hidden() && strings.HasPrefix(e.expected(), part)
+	}
+	from, to := e.oldPath, e.newPath
+	if from == "" {
+		from = to
+	}
+	if to == "" {
+		to = from
+	}
+	var starts []string
+	if inQuotes(from) || outsideASCII(from) {
+		starts = append(starts, `diff --git "a/`)
+	}
+	if !inQuotes(from) && (inQuotes(to) || outsideASCII(to)) {
+		starts = append(starts, "diff --git a/"+from+` "b/`)
+	}
+	for _, start := range starts {
+		if strings.HasPrefix(start, part) || strings.HasPrefix(part, start) {
+			return true
+		}
+	}
+	return false
+}
+
 // reconcile ties each section of the diff to the listed file that it
 // belongs to, and reports per file what is missing.
 //
@@ -259,12 +311,16 @@ func (e entry) expected() string {
 //
 // What is missing or not read is a gap of its file, and the capture stands.
 // What contradicts the list, or fits more than one file of it, refuses the
-// capture: then the two answers are not about one comparison.
-func reconcile(entries []entry, sections []section, cut bool) (forge.Comparison, error) {
+// capture: then the two answers are not about one comparison. A section that
+// was cut short excuses what it lacks, and nothing of what it shows.
+//
+// tail is what the diff ends in when that can only begin a further section.
+func reconcile(entries []entry, sections []section, tail string) (forge.Comparison, error) {
 	inconsistent := &forge.Refusal{Reason: forge.Inconsistent}
 
-	// The files whose sections can be told by their first line.
-	plain := map[string]int{}
+	// The files whose sections can be told by their first line, and those
+	// among them that are new, by their paths.
+	plain, created := map[string]int{}, map[string]int{}
 	for i, e := range entries {
 		if e.hidden() {
 			continue
@@ -273,16 +329,36 @@ func reconcile(entries []entry, sections []section, cut bool) (forge.Comparison,
 			return forge.Comparison{}, &forge.Refusal{Reason: forge.Ambiguous}
 		}
 		plain[e.expected()] = i
+		if e.status == forge.Added {
+			created[e.newPath] = i
+		}
 	}
 	found := map[int]*section{}
-	quoted := 0
+	quoted := map[string]bool{}
 	for i := range sections {
 		s := &sections[i]
 		if s.quoted() {
-			quoted++
+			// What stands in quotes is not read. Two sections with one
+			// first line are two patches for one file all the same.
+			if quoted[s.header] {
+				return forge.Comparison{}, inconsistent
+			}
+			quoted[s.header] = true
 			continue
 		}
 		of, listed := plain[s.header]
+		if s.copyFrom != "" {
+			// A copy names where it is from and what it made, in its first
+			// line and once more below it. The list has what it made as a
+			// new file.
+			to, cut := strings.CutPrefix(s.header, "diff --git a/"+s.copyFrom+" b/")
+			if !cut || s.copyTo != "" && s.copyTo != to {
+				return forge.Comparison{}, inconsistent
+			}
+			if !listed {
+				of, listed = created[to]
+			}
+		}
 		if _, twice := found[of]; !listed || twice {
 			// A changed file that the list does not have, or two patches
 			// for one.
@@ -292,13 +368,28 @@ func reconcile(entries []entry, sections []section, cut bool) (forge.Comparison,
 	}
 	// A section in quotes can only be of a file whose path git writes so and
 	// that has no section yet. There are no more of them than of those files.
+	room := -len(quoted)
 	for i, e := range entries {
 		if e.hidden() || e.unsure() && found[i] == nil {
-			quoted--
+			room++
 		}
 	}
-	if quoted > 0 {
+	if room < 0 {
 		return forge.Comparison{}, inconsistent
+	}
+	// The diff ends in the beginning of a further section. It has to be that
+	// of a listed file that has no section yet, whatever else is missing.
+	if tail != "" {
+		owned := false
+		for i, e := range entries {
+			if found[i] == nil && (e.begins(tail, false) || room > 0 && e.begins(tail, true)) {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			return forge.Comparison{}, inconsistent
+		}
 	}
 
 	comparison := forge.Comparison{Files: make([]forge.FileChange, 0, len(entries))}
@@ -326,6 +417,10 @@ func reconcile(entries []entry, sections []section, cut bool) (forge.Comparison,
 			if s.binary && !e.binary {
 				gap(forge.Binary)
 			}
+			if s.gitlink && !e.kind {
+				// A commit of another repository in the place of a file.
+				gap(forge.UnsupportedKind)
+			}
 			if s.form {
 				gap(forge.UnsupportedForm)
 			}
@@ -334,10 +429,19 @@ func reconcile(entries []entry, sections []section, cut bool) (forge.Comparison,
 			}
 			switch {
 			case s.binary || s.form:
+			case s.added > e.added || s.removed > e.removed:
+				// More lines than the list counts. Nothing that a cut took
+				// away takes a line back.
+				return forge.Comparison{}, inconsistent
+			case s.settled && (e.added > 0 || e.removed > 0):
+				// The section says that there is no content to show, and
+				// the list counts lines of it.
+				return forge.Comparison{}, inconsistent
 			case s.truncated:
 				gap(forge.Truncated)
 			case s.hunks == 0 && (e.added > 0 || e.removed > 0):
-				// The list counts lines and the section shows none.
+				// The list counts lines and the section shows none: it may
+				// have been cut short before them.
 				gap(forge.Truncated)
 			case s.added != e.added || s.removed != e.removed:
 				// A whole patch that counts otherwise than the list.
@@ -346,38 +450,35 @@ func reconcile(entries []entry, sections []section, cut bool) (forge.Comparison,
 		}
 		comparison.Files = append(comparison.Files, file)
 	}
-	// The diff ends in a part of a line. Where that left a gap, the gap says
-	// so. Where every listed file has its whole patch all the same, the part
-	// is the beginning of a section for a file that the list does not have.
-	if cut && comparison.Complete() {
-		return forge.Comparison{}, inconsistent
-	}
 	return comparison, nil
 }
 
 // agrees reports whether what the section says of its file is what the list
 // says: whether it is new, gone or renamed, and under which names.
+//
+// What the section says is held against the list wherever it was cut. What
+// it does not say counts only where every line before its content arrived.
 func (e entry) agrees(s *section) bool {
 	if s.form {
 		return true
 	}
-	if s.created != (e.status == forge.Added) || s.deleted != (e.status == forge.Removed) || s.renamed != (e.status == forge.Renamed) {
+	added, removed, renamed := e.status == forge.Added, e.status == forge.Removed, e.status == forge.Renamed
+	if s.created && !added || s.deleted && !removed ||
+		s.renameFrom != "" && !(renamed && s.renameFrom == e.oldPath) ||
+		s.renameTo != "" && !(renamed && s.renameTo == e.newPath) {
 		return false
 	}
-	if s.renamed && (s.renameFrom != e.oldPath || s.renameTo != e.newPath) {
+	if s.headed && (s.created != added || s.deleted != removed || (s.renameFrom != "") != renamed) {
 		return false
-	}
-	if !s.labelled {
-		return true
 	}
 	from, to := "a/"+e.oldPath, "b/"+e.newPath
-	if e.status == forge.Added {
-		from = "/dev/null"
+	if added {
+		from = devNull
 	}
-	if e.status == forge.Removed {
-		to = "/dev/null"
+	if removed {
+		to = devNull
 	}
-	return labelled(s.from, from) && labelled(s.to, to)
+	return (!s.hasFrom || labelled(s.from, from)) && (!s.hasTo || labelled(s.to, to))
 }
 
 // labelled reports whether a "---" or "+++" line names the path. Git ends

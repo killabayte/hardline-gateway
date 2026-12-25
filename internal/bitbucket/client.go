@@ -284,7 +284,7 @@ func (c *Client) fetch(ctx context.Context, path, query, media string, limit int
 
 	resp, err := c.transport.RoundTrip(req)
 	if err != nil {
-		return nil, failure(err)
+		return nil, failed(ctx, err)
 	}
 	defer resp.Body.Close()
 
@@ -309,7 +309,7 @@ func (c *Client) fetch(ctx context.Context, path, query, media string, limit int
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
-		return nil, failure(err)
+		return nil, failed(ctx, err)
 	}
 	if len(data) > limit {
 		return nil, &Error{Kind: TooLarge}
@@ -396,6 +396,24 @@ func (e *Error) Error() string {
 // context, without the text of anything else.
 func (e *Error) Is(target error) bool {
 	return e.Kind == Interrupted && target == context.Canceled || e.Kind == Timeout && target == context.DeadlineExceeded
+}
+
+// failed names the class of a failure during a request. A request whose
+// context has ended failed of that, whatever error the transport gives for
+// it: the transport hands on the cause that a caller set, which is neither
+// of the two errors of a context and may hold any text.
+func failed(ctx context.Context, err error) *Error {
+	var own *Error
+	switch ended := ctx.Err(); {
+	case errors.As(err, &own):
+		return own
+	case ended == context.Canceled:
+		return &Error{Kind: Interrupted}
+	case ended == context.DeadlineExceeded:
+		return &Error{Kind: Timeout}
+	default:
+		return failure(err)
+	}
 }
 
 // failure names the class of an error of the network. The text of the

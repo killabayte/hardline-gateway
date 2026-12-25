@@ -33,19 +33,23 @@ Still open: the exact redirect targets of `diff` and `diffstat`, how soon an app
 
 ### What capture assumes
 
-Capture is tested against answers in the documented form, with diffs that a local `git` wrote. All of the following is **unverified** against Bitbucket itself. Where an assumption is wrong, capture refuses or reports a gap. It does not capture something else.
+Capture is tested against answers in the documented form, with diffs that a local `git` wrote. All of the following is **unverified** against Bitbucket itself.
+
+Capture refuses detectable conflicts between the pull request, the resolved commits, the branch tips, the list of changed files and the patches. Its interpretation of the resulting comparison depends on the documented, unverified provider assumptions below. Agreement between these answers cannot independently establish equivalence to the comparison that Bitbucket displays.
+
+The second column says what capture does where it can notice that an assumption does not hold, and where it cannot.
 
 | Assumption | If it does not hold |
 | --- | --- |
-| `GET commit/` accepts an abbreviation and answers with the one commit that it names. What it answers for an abbreviation of several commits is not documented. | The revision is not resolved and the capture is refused. Hardline does not rely on that answer: the branch has to end at the same commit. |
-| An open pull request names the commits that its two branches end at now. This may be false for a destination branch that moved after the pull request was last updated. | The capture is refused as unresolved. Such a pull request cannot be reviewed until this is settled. |
+| `GET commit/` accepts an abbreviation and answers with the one commit that it names. What it answers for an abbreviation of several commits is not documented. | An answer that is no commit of the bound repository, or whose hash does not begin with the abbreviation, refuses the capture. Hardline does not rely on that answer alone: the branch has to end at the same commit. **Not noticed:** for an abbreviation of several commits, the forge could answer with the commit that the branch ends at now where the pull request meant another. Both witnesses then agree on that other identity. |
+| An open pull request names the commits that its two branches end at now. This may be false for a destination branch that moved after the pull request was last updated. | A commit that its branch does not end at refuses the capture as unresolved. Such a pull request cannot be reviewed until this is settled. The confirmation by the branch depends on this assumption, also for a full revision: one that the pull request gives in all 40 characters is not asked for at `commit/`, and still has to be the commit that its branch ends at. |
 | A filtered list of branches gives the `repository` of each `target`, takes `name = "…" OR name = "…"`, and reads `\"` and `\\` inside a quoted name as Hardline writes them. | The capture is refused. The answer has to hold exactly the two branches by their exact names, so a filter that is read otherwise never selects another branch. |
 | A request may name the workspace by its name and the repository by its UUID. | The requests fail and the capture is refused as unavailable. |
 | A repository-level comparison by two full revisions answers directly, `diff` as `text/plain`. | A redirect is not followed and another media type is refused. |
-| With `topic=true`, the comparison of the two revisions is what the pull request shows. | The review would be of the difference that the pin names, which the preview states, and not of what the web page shows. |
-| The list of changed files and the diff agree: one section per listed file, the same counts of lines, the same renames. This includes a file that changed in its mode alone. | A whole patch that contradicts the list refuses the capture. A listed file without a patch is a gap. |
+| With `topic=true`, the comparison of the two revisions is what the pull request shows. | **Not noticed.** The list and the diff can agree with each other in everything and still be another comparison than the one the web page shows. Capture would take it as complete. The review is of the difference between the two revisions that the pin names, which the preview states. |
+| The list of changed files and the diff agree: one section per listed file, the same counts of lines, the same renames. This includes a file that changed in its mode alone. | A patch that contradicts the list in what it shows refuses the capture. A listed file without a patch, or with one that was cut short, is a gap. |
 | Git writes a path with a control character, a quote or a backslash in quotes, and one with a byte outside ASCII in quotes or plainly, as it is set up. Which of the two Bitbucket does is not known. | Both are read. A path in quotes is a gap of its file, since this release does not unquote. |
-| `attributes` is absent, null, one word or a list of words. | Another form refuses the capture as malformed. A word that is not known is a gap of its file. |
+| `attributes` is absent, null, one word or a list of words. | Another form, also a list with an element that is no word, refuses the capture as malformed. A word that is not known is a gap of its file. A nested repository that the list does not mark is still known by its mode in the patch, and is a gap. |
 
 ## Other providers
 
