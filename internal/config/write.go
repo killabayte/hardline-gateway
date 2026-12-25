@@ -100,11 +100,27 @@ func prepare(path string) (unlock func(), err error) {
 	if !supported {
 		return nil, errUnsupported
 	}
-	dir := filepath.Dir(path)
+	dir := directory(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("cannot create the configuration directory: %w", err)
 	}
 	return lockDir(dir)
+}
+
+// directory returns the directory part of the path of the configuration,
+// exactly as it is written.
+//
+// The lock, the temporary file and the configuration have to be in one
+// directory, and only the filesystem knows which one that is. filepath.Dir
+// would simplify "link/.." away by the text alone, and when link is a
+// symbolic link the result names another directory than the one that holds
+// the file.
+func directory(path string) string {
+	dir, _ := filepath.Split(path)
+	if dir == "" {
+		return "."
+	}
+	return dir
 }
 
 // create writes a configuration where there is none. The file appears
@@ -115,7 +131,7 @@ func create(path string, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := writeTemp(filepath.Dir(path), data)
+	tmp, err := writeTemp(directory(path), data)
 	if err != nil {
 		return err
 	}
@@ -136,7 +152,7 @@ func replace(path string, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := writeTemp(filepath.Dir(path), data)
+	tmp, err := writeTemp(directory(path), data)
 	if err != nil {
 		return err
 	}

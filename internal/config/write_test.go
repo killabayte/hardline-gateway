@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -434,6 +435,176 @@ func TestAddRepositoryAtTheSameMoment(t *testing.T) {
 		t.Errorf("the live repository lost its settings: %+v", live)
 	}
 	onlyConfig(t, filepath.Dir(path))
+}
+
+// TestHelperTryLock is not a test of its own. Another test runs it in a
+// second process, which tries once, without waiting, to lock the directory
+// named in the environment and tells the outcome by its exit status.
+func TestHelperTryLock(t *testing.T) {
+	dir := os.Getenv("HARDLINE_TEST_TRY_LOCK")
+	if dir == "" {
+		return
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		os.Exit(2)
+	}
+	switch err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err {
+	case nil:
+		os.Exit(helperLocked)
+	case syscall.EWOULDBLOCK:
+		os.Exit(helperBusy)
+	}
+	os.Exit(2)
+}
+
+const (
+	helperLocked = 10
+	helperBusy   = 11
+)
+
+// lockedElsewhere reports whether a second process finds the directory
+// locked.
+func lockedElsewhere(t *testing.T, dir string) bool {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperTryLock$")
+	cmd.Env = append(os.Environ(), "HARDLINE_TEST_TRY_LOCK="+dir)
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		switch exit.ExitCode() {
+		case helperLocked:
+			return false
+		case helperBusy:
+			return true
+		}
+	}
+	t.Fatalf("the helper process did not tell: %v", err)
+	return false
+}
+
+// A path can reach the configuration through a symbolic link and "..".
+// Read as text, a/link/../config.json is in a; the filesystem follows the
+// link first and finds the file in b. The lock and the temporary file have to
+// be where the filesystem finds the file, or two spellings of one path would
+// lock two directories.
+func TestDirectoryIsWhereTheFilesystemFindsTheFile(t *testing.T) {
+	root := t.TempDir()
+	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
+	for _, dir := range []string{a, filepath.Join(b, "sub")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("../b/sub", filepath.Join(a, "link")); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing can be created in a from here on, so a temporary file that
+	// goes by the text of the path fails.
+	if err := os.Chmod(a, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(a, 0o700) })
+	direct := filepath.Join(b, "config.json")
+	// Written out by hand: filepath.Join would simplify the path itself.
+	through := root + "/a/link/../config.json"
+	if filepath.Dir(through) != a {
+		t.Fatalf("the path does not read as a file in a: %s", filepath.Dir(through))
+	}
+
+	if err := Create(through); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(direct); err != nil {
+		t.Fatalf("the two paths do not name one file: %v", err)
+	}
+
+	// The lock that is taken through the long path is a lock on b.
+	if lockedElsewhere(t, b) || lockedElsewhere(t, a) {
+		t.Fatal("a directory is locked before anything holds a lock")
+	}
+	unlock, err := prepare(through)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lockedElsewhere(t, b) {
+		t.Error("a second process can lock the directory of the configuration")
+	}
+	if lockedElsewhere(t, a) {
+		t.Error("the lock is on the directory that the text of the path names")
+	}
+	unlock()
+	if lockedElsewhere(t, b) {
+		t.Error("the directory is still locked after the lock was given back")
+	}
+
+	// Additions through both spellings at the same moment all survive.
+	const writers = 24
+	errs := make([]error, writers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			path := direct
+			if i%2 == 0 {
+				path = through
+			}
+			<-start
+			errs[i] = AddRepository(path, fmt.Sprintf("r%02d", i), fmt.Sprintf("workspace/r%02d", i), nil)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("writer %d: %v", i, err)
+		}
+	}
+	for _, path := range []string{direct, through} {
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range writers {
+			if _, ok := cfg.repos[fmt.Sprintf("r%02d", i)]; !ok {
+				t.Errorf("%s: the repository r%02d of a successful writer is lost", path, i)
+			}
+		}
+	}
+
+	// Nothing is left behind, in either directory.
+	for dir, want := range map[string][]string{a: {"link"}, b: {"config.json", "sub"}} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		if !slices.Equal(names, want) {
+			t.Errorf("%s holds %v, want %v", dir, names, want)
+		}
+	}
+}
+
+func TestDirectory(t *testing.T) {
+	for path, want := range map[string]string{
+		"config.json":                   ".",
+		"dir/config.json":               "dir/",
+		"/config.json":                  "/",
+		"/a/b/config.json":              "/a/b/",
+		"a/link/../config.json":         "a/link/../",
+		"./config.json":                 "./",
+		"../config.json":                "../",
+		"/a/./b/../link/../config.json": "/a/./b/../link/../",
+	} {
+		if got := directory(path); got != want {
+			t.Errorf("directory(%q) = %q, want %q", path, got, want)
+		}
+	}
 }
 
 // The owner has to be able to read and write the file, and nobody else,
