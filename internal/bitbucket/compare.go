@@ -302,6 +302,29 @@ func (e entry) begins(part string, quoted bool) bool {
 	return false
 }
 
+// onSide writes a path as the first line of a section has it on its side a or
+// b: plainly, or in quotes with the side inside them. A path that begins
+// with a quote is one in quotes: a plain path has none.
+func onSide(name, path string) string {
+	if strings.HasPrefix(path, `"`) {
+		return `"` + name + "/" + path[1:]
+	}
+	return name + "/" + path
+}
+
+// copied returns the path that a section with copy lines made. plainly is
+// false where that path is in quotes, which is not read. ok is false where
+// the first line and the copy lines do not name the same two files, each
+// written as the other writes it.
+func (s *section) copied() (to string, plainly, ok bool) {
+	rest, cut := strings.CutPrefix(s.header, "diff --git "+onSide("a", s.copyFrom)+" ")
+	if !cut || s.copyTo != "" && rest != onSide("b", s.copyTo) {
+		return "", false, false
+	}
+	to, plainly = strings.CutPrefix(rest, "b/")
+	return to, plainly, plainly || strings.HasPrefix(rest, `"b/`)
+}
+
 // reconcile ties each section of the diff to the listed file that it
 // belongs to, and reports per file what is missing.
 //
@@ -335,9 +358,33 @@ func reconcile(entries []entry, sections []section, tail string) (forge.Comparis
 	}
 	found := map[int]*section{}
 	quoted := map[string]bool{}
+	copies := 0 // the sections in quotes that are copies
 	for i := range sections {
 		s := &sections[i]
-		if s.quoted() {
+		of, listed := 0, false
+		switch {
+		case s.copyFrom != "":
+			// A copy is told before all else, also where a path of its
+			// first line is in quotes. What it made is a new file of the
+			// list and nothing else: a file that the list has as renamed
+			// was not copied, whatever its first line fits.
+			to, plainly, ok := s.copied()
+			if !ok {
+				return forge.Comparison{}, inconsistent
+			}
+			if plainly {
+				of, listed = created[to]
+				break
+			}
+			// What it made is in quotes, and is not read: it is one of the
+			// new files whose path git writes so.
+			if quoted[s.header] {
+				return forge.Comparison{}, inconsistent
+			}
+			quoted[s.header] = true
+			copies++
+			continue
+		case s.quoted():
 			// What stands in quotes is not read. Two sections with one
 			// first line are two patches for one file all the same.
 			if quoted[s.header] {
@@ -345,18 +392,8 @@ func reconcile(entries []entry, sections []section, tail string) (forge.Comparis
 			}
 			quoted[s.header] = true
 			continue
-		}
-		of, listed := plain[s.header]
-		if s.copyFrom != "" {
-			// A copy names where it is from and what it made, in its first
-			// line and once more below it. The list has what it made as a
-			// new file, and as nothing else: a file that the list has as
-			// renamed was not copied, whatever its first line fits.
-			to, cut := strings.CutPrefix(s.header, "diff --git a/"+s.copyFrom+" b/")
-			if !cut || s.copyTo != "" && s.copyTo != to {
-				return forge.Comparison{}, inconsistent
-			}
-			of, listed = created[to]
+		default:
+			of, listed = plain[s.header]
 		}
 		if _, twice := found[of]; !listed || twice {
 			// A changed file that the list does not have, or two patches
@@ -366,14 +403,18 @@ func reconcile(entries []entry, sections []section, tail string) (forge.Comparis
 		found[of] = s
 	}
 	// A section in quotes can only be of a file whose path git writes so and
-	// that has no section yet. There are no more of them than of those files.
-	room := -len(quoted)
+	// that has no section yet. There are no more of them than of those
+	// files, and no more copies among them than new files among those.
+	room, fresh := -len(quoted), -copies
 	for i, e := range entries {
 		if e.hidden() || e.unsure() && found[i] == nil {
 			room++
+			if e.status == forge.Added {
+				fresh++
+			}
 		}
 	}
-	if room < 0 {
+	if room < 0 || fresh < 0 {
 		return forge.Comparison{}, inconsistent
 	}
 	// The diff ends in the beginning of a further section. It has to be that
@@ -435,14 +476,16 @@ func reconcile(entries []entry, sections []section, tail string) (forge.Comparis
 				// More lines than the list counts. Nothing that a cut took
 				// away takes a line back.
 				return forge.Comparison{}, inconsistent
-			case s.settled && (e.added > 0 || e.removed > 0 || s.hunks > 0):
+			case s.settled && (e.added > 0 || e.removed > 0 || s.anyOld || s.anyNew):
 				// The section says that there is no content to show, and
-				// the list counts lines of it, or the section shows some
-				// all the same.
+				// the list counts lines of it, or the section has a hunk
+				// all the same: a hunk has a line on one side at the least.
 				return forge.Comparison{}, inconsistent
-			case s.noNew && (e.added > 0 || s.added > 0), s.noOld && (e.removed > 0 || s.removed > 0):
+			case s.noNew && (e.added > 0 || s.anyNew), s.noOld && (e.removed > 0 || s.anyOld):
 				// The section says that a side has no content, and the
-				// list or the section itself counts lines of that side.
+				// list counts lines of that side, or a hunk says that the
+				// side has a line: a changed one, one that both sides have,
+				// or one that a change follows.
 				return forge.Comparison{}, inconsistent
 			case s.truncated:
 				gap(forge.Truncated)

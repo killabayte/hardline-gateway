@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -174,6 +175,11 @@ func TestParseDiffGrammar(t *testing.T) {
 		"the end in the middle of the last":          {first + "@@ -1 +1 @@\n-a\n+b", want{sections: 1, truncated: []int{0}}},
 		"the end in a hunk header":                   {second + "@@ -5 +5", want{sections: 1, truncated: []int{0}}},
 		"the end in the ranges of a hunk":            {second + "@@ -5,2 +5,", want{sections: 1, truncated: []int{0}}},
+		"the end at a count of no new lines":         {second + "@@ -5 +4,0", want{sections: 1, truncated: []int{0}}},
+		"the end in a start that may go on":          {second + "@@ -1", want{sections: 1, truncated: []int{0}}},
+		"the end at a comma":                         {second + "@@ -5,", want{sections: 1, truncated: []int{0}}},
+		"the end at the sign of the new side":        {second + "@@ -5,2 +", want{sections: 1, truncated: []int{0}}},
+		"the end at a zero in the first hunk":        {first + "@@ -0", want{sections: 1, truncated: []int{0}}},
 		"the end after the ranges of a hunk":         {second + "@@ -5,2 +5,3 @@ func", want{sections: 1, truncated: []int{0}}},
 		"the end in a mode":                          {"diff --git a/n b/n\nold mode 1006", want{sections: 1, truncated: []int{0}}},
 		"the end in a similarity":                    {"diff --git a/o b/n\nsimilarity index 9", want{sections: 1, truncated: []int{0}}},
@@ -271,6 +277,13 @@ func TestParseDiffGrammar(t *testing.T) {
 		"a hunk header that is none, and the end":                {second + "@@ -garbage", refused},
 		"a hunk header out of order, and the end":                {second + "@@ -1 +1 @@", refused},
 		"a hunk header too far ahead, and the end":               {second + "@@ -5 +6 ", refused},
+		"a new start that no count makes fit, and the end":       {second + "@@ -5 +6,", refused},
+		"a new start that begins otherwise, and the end":         {second + "@@ -5 +6", refused},
+		"an old start of zero after a hunk, and the end":         {second + "@@ -0", refused},
+		"a comma and no count, and the end":                      {second + "@@ -5, +", refused},
+		"two ranges of no lines, and the end":                    {second + "@@ -5,0 +5,0 ", refused},
+		"a number of ten digits, and the end":                    {second + "@@ -1234567890", refused},
+		"a header with text right behind it, and the end":        {second + "@@ -5 +5 @@x", refused},
 		"a second hunk of a new file, and the end":               {"diff --git a/n b/n\nnew file mode 100644\n--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+a\n@@ -", refused},
 		"a hunk header after the last line, and the end":         {first + "@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file\n@@ -5", refused},
 		"a mode that is none, and the end":                       {"diff --git a/n b/n\nold mode 10x", refused},
@@ -364,5 +377,82 @@ func TestParseDiffMarksWhatItDoesNotRead(t *testing.T) {
 		if err != nil || len(sections) != 1 || sections[0].binary != tc.binary || sections[0].form != tc.form {
 			t.Errorf("%s: %d sections, %v, binary %v, form %v; want binary %v, form %v", name, len(sections), err, sections[0].binary, sections[0].form, tc.binary, tc.form)
 		}
+	}
+}
+
+// A part of the header of a hunk at the end of a diff is a cut exactly where
+// some whole header begins with it. Nothing here knows the rule: every
+// header of a range of numbers is given to the reader as a whole line, and
+// every beginning of a header of a smaller range as the end of the diff.
+//
+// The wider range holds each continuation that could decide: a start that
+// goes on by one digit, the new start that an old one asks for, and a count
+// of no lines, of some, and of two digits.
+func TestAPartOfAHunkHeaderIsACutWhereAHeaderBeginsWithIt(t *testing.T) {
+	header := func(oldStart int, oldCount string, newStart int, newCount string) string {
+		return "@@ -" + strconv.Itoa(oldStart) + oldCount + " +" + strconv.Itoa(newStart) + newCount + " @@"
+	}
+	wide, narrow := []string{"", ",0", ",1", ",2", ",20"}, []string{"", ",0", ",2"}
+	for name, before := range map[string]string{
+		"no hunk yet":                     first,
+		"after a hunk":                    second,
+		"after a hunk that adds lines":    first + "@@ -3 +3,3 @@\n a\n+b\n+c\n",
+		"after a hunk that removes lines": first + "@@ -2,3 +2 @@\n a\n-b\n-c\n",
+		"a new file":                      "diff --git a/n b/n\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/n\n",
+		"a deleted file":                  "diff --git a/n b/n\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/n\n+++ /dev/null\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			begun := map[string]bool{}
+			for oldStart := 0; oldStart < 60; oldStart++ {
+				for _, oldCount := range wide {
+					for newStart := 0; newStart < 66; newStart++ {
+						for _, newCount := range wide {
+							whole := header(oldStart, oldCount, newStart, newCount)
+							if _, _, err := parseDiff([]byte(before + whole + "\n")); err != nil {
+								continue
+							}
+							for end := 1; end <= len(whole); end++ {
+								begun[whole[:end]] = true
+							}
+						}
+					}
+				}
+			}
+			tried, wrong := map[string]bool{}, 0
+			for oldStart := 0; oldStart <= 12; oldStart++ {
+				for _, oldCount := range narrow {
+					for newStart := 0; newStart <= 16; newStart++ {
+						for _, newCount := range narrow {
+							whole := header(oldStart, oldCount, newStart, newCount)
+							for end := 1; end <= len(whole); end++ {
+								part := whole[:end]
+								if tried[part] {
+									continue
+								}
+								tried[part] = true
+								sections, tail, err := parseDiff([]byte(before + part))
+								cut := err == nil && tail == "" && len(sections) == 1 && sections[0].truncated
+								if cut != begun[part] {
+									if wrong++; wrong <= 10 {
+										t.Errorf("%q is taken as a cut: %v (%v); a header begins with it: %v", part, cut, err, begun[part])
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			if len(tried) < 2000 || len(begun) == 0 {
+				t.Fatalf("%d parts tried against %d beginnings of headers", len(tried), len(begun))
+			}
+			t.Logf("%d parts, %d of them beginnings of a header", len(tried), func() (n int) {
+				for part := range tried {
+					if begun[part] {
+						n++
+					}
+				}
+				return n
+			}())
+		})
 	}
 }

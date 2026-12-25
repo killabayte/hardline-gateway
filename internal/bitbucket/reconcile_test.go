@@ -159,6 +159,9 @@ func TestReconcile(t *testing.T) {
 	renamed := "diff --git a/o b/n\nsimilarity index 100%\nrename from o\nrename to n\n"
 	copied := "diff --git a/o b/n\nsimilarity index 100%\ncopy from o\ncopy to n\n"
 	empty := "diff --git a/n b/n\nnew file mode 100644\nindex 0000000..e69de29\n"
+	emptied := "diff --git a/n b/n\nindex 1111111..e69de29 100644\n--- a/n\n+++ b/n\n"
+	copiedFromQuotes := "diff --git \"a/o\\told\" b/n\nsimilarity index 100%\ncopy from \"o\\told\"\ncopy to n\n"
+	copiedToQuotes := "diff --git a/o \"b/n\\\"x\"\nsimilarity index 100%\ncopy from o\ncopy to \"n\\\"x\"\n"
 	added := entry{status: forge.Added, newPath: "n", added: 1}
 	removed := entry{status: forge.Removed, oldPath: "n", removed: 1}
 	moved := entry{status: forge.Renamed, oldPath: "o", newPath: "n"}
@@ -205,6 +208,12 @@ func TestReconcile(t *testing.T) {
 		"the same lines in another order under a new name":                                {[]entry{{status: forge.Renamed, oldPath: "o", newPath: "n", added: 1, removed: 1}}, renamed + "index 1111111..2222222 100644\n--- a/o\n+++ b/n\n@@ -1,2 +1,2 @@\n-a\n b\n+a\n", 0, map[string][]forge.Gap{"n": nil}},
 		"a file left without content":                                                     {[]entry{modified("n", 0, 1)}, "diff --git a/n b/n\nindex 1111111..e69de29 100644\n--- a/n\n+++ b/n\n@@ -1 +0,0 @@\n-a\n", 0, map[string][]forge.Gap{"n": nil}},
 		"a file that had no content":                                                      {[]entry{modified("n", 1, 0)}, "diff --git a/n b/n\nindex e69de29..1111111 100644\n--- a/n\n+++ b/n\n@@ -0,0 +1 @@\n+a\n", 0, map[string][]forge.Gap{"n": nil}},
+		"a part of a hunk that may still count no line on a side without content":         {[]entry{modified("n", 0, 1)}, emptied + "@@ -1,2 +0,", 0, map[string][]forge.Gap{"n": {forge.Truncated}}},
+		"a part of a hunk that has not come to the side without content":                  {[]entry{modified("n", 0, 1)}, emptied + "@@ -1,2 +", 0, map[string][]forge.Gap{"n": {forge.Truncated}}},
+		"all lines of a file removed, and a side without content":                         {[]entry{modified("n", 0, 2)}, emptied + "@@ -1,2 +0,0 @@\n-a\n-b\n", 0, map[string][]forge.Gap{"n": nil}},
+		"lines added to a file without content":                                           {[]entry{modified("n", 2, 0)}, "diff --git a/n b/n\nindex e69de29..1111111 100644\n--- a/n\n+++ b/n\n@@ -0,0 +1,2 @@\n+a\n+b\n", 0, map[string][]forge.Gap{"n": nil}},
+		"a copy from a path in quotes to a new file":                                      {[]entry{{status: forge.Added, newPath: "n"}}, copiedFromQuotes, 0, map[string][]forge.Gap{"n": {forge.UnsupportedForm}}},
+		"a copy to a path in quotes, a new file":                                          {[]entry{{status: forge.Added, newPath: `n"x`}}, copiedToQuotes, 0, map[string][]forge.Gap{`n"x`: {forge.UnsupportedPath}}},
 		"lines that the patch does not show":                                              {[]entry{modified("s", 2, 0)}, "diff --git a/s b/s\nindex 1111111..2222222 100644\n", 0, map[string][]forge.Gap{"s": {forge.Truncated}}},
 		// A binary file whose section was cut before it said so looks like
 		// an empty one, and is not taken for one.
@@ -290,6 +299,25 @@ func TestReconcile(t *testing.T) {
 		"a file left without content, where the list counts new lines": {[]entry{modified("n", 2, 1)}, "diff --git a/n b/n\nindex 1111111..e69de29 100644\n--- a/n\n", forge.Inconsistent, nil},
 		"a file left without content that shows a new line":            {[]entry{modified("n", 1, 1)}, "diff --git a/n b/n\nindex 1111111..e69de29 100644\n--- a/n\n+++ b/n\n@@ -1 +1 @@\n-a\n+b\n", forge.Inconsistent, nil},
 		"a file that had no content, where the list counts lost lines": {[]entry{modified("n", 1, 1)}, "diff --git a/n b/n\nindex e69de29..1111111 100644\n--- a/n\n+++ b/n\n@@ -0,0 +1 @@\n+a\n", forge.Inconsistent, nil},
+		// A line that both sides have is a line of each, also of a side that
+		// the section says has no content.
+		"a line kept on a side that has no content":                 {[]entry{modified("n", 0, 1)}, emptied + "@@ -1,2 +1 @@\n keep\n-gone\n", forge.Inconsistent, nil},
+		"a line kept from a side that had no content":               {[]entry{modified("n", 1, 0)}, "diff --git a/n b/n\nindex e69de29..1111111 100644\n--- a/n\n+++ b/n\n@@ -1 +1,2 @@\n keep\n+new\n", forge.Inconsistent, nil},
+		"a line kept on a side that has no content, then the end":   {[]entry{modified("n", 0, 1)}, emptied + "@@ -1,2 +1 @@\n keep\n", forge.Inconsistent, nil},
+		"a hunk for a side that has no content, then the end":       {[]entry{modified("n", 0, 1)}, emptied + "@@ -1,2 +1 @@\n", forge.Inconsistent, nil},
+		"a part of a hunk for a side that has no content":           {[]entry{modified("n", 0, 1)}, emptied + "@@ -1,2 +1 ", forge.Inconsistent, nil},
+		"a part of a hunk with a begun count for such a side":       {[]entry{modified("n", 0, 1)}, emptied + "@@ -1,2 +1,3", forge.Inconsistent, nil},
+		"a part of a hunk whose start is a line of such a side":     {[]entry{modified("n", 0, 1)}, emptied + "@@ -1,2 +1", forge.Inconsistent, nil},
+		"lines added after a line of a side that had no content":    {[]entry{modified("n", 2, 0)}, "diff --git a/n b/n\nindex e69de29..1111111 100644\n--- a/n\n+++ b/n\n@@ -3,0 +4,2 @@\n+a\n+b\n", forge.Inconsistent, nil},
+		"lines removed before a line of a side that has no content": {[]entry{modified("n", 0, 2)}, emptied + "@@ -2,2 +1,0 @@\n-a\n-b\n", forge.Inconsistent, nil},
+		"a part of a hunk in a new file without content":            {[]entry{{status: forge.Added, newPath: "n"}}, empty + "--- /dev/null\n+++ b/n\n@", forge.Inconsistent, nil},
+		// A copy belongs to a new file of the list, also where a path of
+		// its first line is in quotes.
+		"a copy from a path in quotes, listed as a rename":   {[]entry{{status: forge.Renamed, oldPath: "o\told", newPath: "n"}}, copiedFromQuotes, forge.Inconsistent, nil},
+		"a copy to a path in quotes, listed as a rename":     {[]entry{{status: forge.Renamed, oldPath: "o", newPath: `n"x`}}, copiedToQuotes, forge.Inconsistent, nil},
+		"a copy in quotes that names another file below":     {[]entry{{status: forge.Added, newPath: "n"}}, strings.Replace(copiedFromQuotes, `copy from "o\told"`, `copy from "x\told"`, 1), forge.Inconsistent, nil},
+		"a copy in quotes that names another new file below": {[]entry{{status: forge.Added, newPath: `n"x`}}, strings.Replace(copiedToQuotes, `copy to "n\"x"`, `copy to "m\"x"`, 1), forge.Inconsistent, nil},
+		"a copy to a path in quotes twice":                   {[]entry{{status: forge.Added, newPath: `n"x`}, {status: forge.Added, newPath: `m"x`}}, copiedToQuotes + copiedToQuotes, forge.Inconsistent, nil},
 		// One listed file is not the owner of a whole section and of the
 		// beginning of another.
 		"one file outside ASCII, its section in quotes, and a beginning": {[]entry{modified("файл", 1, 1)}, nonASCIIPatch + "diff --git a/ф", forge.Inconsistent, nil},

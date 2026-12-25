@@ -25,6 +25,10 @@ type section struct {
 	hunks   int
 	added   int
 	removed int
+	// anyOld, anyNew: a hunk says that the side has a line, changed or not:
+	// one in its range, or the one that a range of no lines follows. Only
+	// the range 0,0 says of a side that it has none.
+	anyOld, anyNew bool
 
 	// headed: every line before the content arrived. A section that was cut
 	// short among those lines may lack what it would have said of its file.
@@ -98,14 +102,14 @@ var (
 
 	// Every beginning of what follows the first words of a line: of a mode,
 	// of a score, of the two names of an index line, of any text, of
-	// nothing, and of the ranges of a hunk. The ranges that are whole are
-	// captured: the old one, and the new one.
+	// nothing, and of the ranges of a hunk. Of the ranges, each number is
+	// captured, and each comma and space that ends one.
 	modePart  = regexp.MustCompile(`\A[0-7]{0,6}\z`)
 	scorePart = regexp.MustCompile(`\A(?:(?:0|[1-9][0-9]?|100)%?)?\z`)
 	indexPart = regexp.MustCompile(`\A(?:[0-9a-f]{0,64}|[0-9a-f]{4,64}\.|[0-9a-f]{4,64}\.\.[0-9a-f]{0,64}|[0-9a-f]{4,64}\.\.[0-9a-f]{4,64} [0-7]{0,6})\z`)
 	anyPart   = regexp.MustCompile(`(?s)\A.*\z`)
 	noPart    = regexp.MustCompile(`\A\z`)
-	hunkPart  = regexp.MustCompile(`(?s)\A(?:` + lineNumber + `,?|` + lineNumber + `,` + lineNumber + `|(` + lineNumber + `)(?:,(` + lineNumber + `))? (?:\+?|\+` + lineNumber + `,?|\+` + lineNumber + `,` + lineNumber + `|\+(` + lineNumber + `)(?:,(` + lineNumber + `))? (?:@(?:@(?: .*)?)?)?))?\z`)
+	hunkPart  = regexp.MustCompile(`(?s)\A(?:(` + lineNumber + `)(?:(,)(` + lineNumber + `)?)?(?:( )(?:(\+)(?:(` + lineNumber + `)(?:(,)(` + lineNumber + `)?)?(?:( )(?:@(?:@(?: .*)?)?)?)?)?)?)?)?\z`)
 
 	// The lines that a section may have before its content, by their first
 	// words, and what begins the content, which has no kind.
@@ -135,6 +139,41 @@ const (
 	emptySHA1   = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 	emptySHA256 = "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"
 )
+
+// numeral is what the header of a hunk, or a part of one, gives of one of
+// its four numbers.
+type numeral struct {
+	text string // its digits so far; none where the number has not begun
+	open bool   // more digits may follow
+}
+
+// The greatest number that a header of a hunk can hold: nine digits.
+const maxNumeral = 999999999
+
+// within reports whether the number can be one from a to b: any number
+// where it has not begun, itself where it is whole, and otherwise itself or
+// a number that begins with its digits. A zero is whole: no other number
+// begins with one.
+func (n numeral) within(a, b int) bool {
+	a, b = max(a, 0), min(b, maxNumeral)
+	if a > b {
+		return false
+	}
+	if n.text == "" {
+		return true
+	}
+	more := len(strconv.Itoa(maxNumeral)) - len(n.text)
+	if !n.open || n.text == "0" {
+		more = 0
+	}
+	v := number([]byte(n.text))
+	for scale := 1; more >= 0; more, scale = more-1, scale*10 {
+		if v*scale <= b && v*scale+scale-1 >= a {
+			return true
+		}
+	}
+	return false
+}
 
 // lines walks the whole lines of the data. A last line without a line feed
 // is not a line: it is what a cut left.
@@ -521,46 +560,93 @@ func (s *section) readPatch(l *lines) error {
 	more := func() bool {
 		return !oldOver && !newOver && !((s.created || s.deleted) && s.hunks > 0)
 	}
-	// oldFits and newFits check the two ranges of a further hunk, and give
-	// the first line of each. A range of no lines names the line that it
-	// follows. The ranges are in order, without overlap, and as far apart on
-	// the two sides as the hunks before moved them. A file that is created
-	// has no old line, and one that is deleted no new line.
-	oldFits := func(start, n int) (first int, ok bool) {
-		first = start
-		if n == 0 {
-			first++
-		}
-		return first, first >= 1 && first >= oldEnd && (!s.created || start == 0 && n == 0) && (!s.deleted || start == 1)
-	}
-	newFits := func(start, n, oldFirst, oldCount int) (first int, ok bool) {
-		first = start
-		if n == 0 {
-			first++
-		}
-		return first, first >= 1 && first >= newEnd && first-oldFirst == ahead && (oldCount > 0 || n > 0) &&
-			(!s.created || start == 1) && (!s.deleted || start == 0 && n == 0)
-	}
-	// continues reports whether the header of a further hunk begins with
-	// the part. A range that the part gives whole is held to what a whole
-	// header is held to. A number that may still go on is not known.
-	continues := func(part []byte) bool {
-		if !more() || !begins(part, string(hunkStart), hunkPart) {
+	// fits reports whether a further hunk can have the four numbers. It is
+	// the one rule for the header of a hunk, for a whole one and for a part
+	// of one alike: a part is the beginning of a header where some numbers
+	// that it leaves open fit.
+	//
+	// A range of no lines names the line that it follows, so that its first
+	// line is one further, and not both ranges are of no lines. The ranges
+	// are in order, without overlap, and as far apart on the two sides as
+	// the hunks before moved them. A file that is created has no old line,
+	// and one that is deleted no new line.
+	//
+	// oldBare and newBare ask for less: whether the hunk can have them with
+	// a side that has no line at all, the range 0,0.
+	fits := func(oldStart, oldCount, newStart, newCount numeral, oldBare, newBare bool) bool {
+		if !more() {
 			return false
 		}
+		for _, oldNone := range [...]bool{false, true} {
+			for _, newNone := range [...]bool{false, true} {
+				if oldNone && newNone || !oldCount.within(span(oldNone)) || !newCount.within(span(newNone)) || oldBare && !oldNone || newBare && !newNone {
+					continue
+				}
+				// The starts that the ranges may have, the old one from a to
+				// b and the new one from c to e.
+				a, b := max(oldEnd, 1)-bit(oldNone), maxNumeral
+				c, e := max(newEnd, 1)-bit(newNone), maxNumeral
+				switch {
+				case s.created:
+					if !oldNone {
+						continue
+					}
+					a, b, c, e = 0, 0, 1, 1
+				case s.deleted:
+					if !newNone {
+						continue
+					}
+					a, b, c, e = 1, 1, 0, 0
+				}
+				if oldBare {
+					b = min(b, 0)
+				}
+				if newBare {
+					e = min(e, 0)
+				}
+				// The new start is the old one and d.
+				d := bit(oldNone) + ahead - bit(newNone)
+				if newStart.text == "" {
+					if oldStart.within(max(a, c-d), min(b, e-d)) {
+						return true
+					}
+					continue
+				}
+				// The new range has begun, so the old start is whole.
+				if v := number([]byte(oldStart.text)); a <= v && v <= b && newStart.within(max(c, v+d), min(e, v+d)) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// begun takes the header of a further hunk, or a part of one, by its
+	// four numbers, and reports whether a hunk can have them. A side has a
+	// line where no hunk with these numbers leaves it without one.
+	begun := func(oldStart, oldCount, newStart, newCount numeral) bool {
+		if !fits(oldStart, oldCount, newStart, newCount, false, false) {
+			return false
+		}
+		s.anyOld = s.anyOld || !fits(oldStart, oldCount, newStart, newCount, true, false)
+		s.anyNew = s.anyNew || !fits(oldStart, oldCount, newStart, newCount, false, true)
+		return true
+	}
+	// continues reports whether the header of a further hunk begins with
+	// the part.
+	continues := func(part []byte) bool {
 		if len(part) <= len(hunkStart) {
-			return true
+			return bytes.HasPrefix(hunkStart, part) && begun(numeral{}, numeral{}, numeral{}, numeral{})
+		}
+		if !bytes.HasPrefix(part, hunkStart) {
+			return false
 		}
 		m := hunkPart.FindSubmatch(part[len(hunkStart):])
-		if m[1] == nil {
-			return true
+		// A comma is followed by a number before its range ends.
+		if m == nil || m[2] != nil && m[3] == nil && m[4] != nil || m[7] != nil && m[8] == nil && m[9] != nil {
+			return false
 		}
-		oldFirst, fits := oldFits(number(m[1]), count(m[2]))
-		if !fits || m[3] == nil {
-			return fits
-		}
-		_, fits = newFits(number(m[3]), count(m[4]), oldFirst, count(m[2]))
-		return fits
+		return begun(numeral{string(m[1]), m[2] == nil && m[4] == nil}, partCount(m[2], m[3], m[4]),
+			numeral{string(m[6]), m[7] == nil && m[9] == nil}, partCount(m[7], m[8], m[9]))
 	}
 	for {
 		line, next, ok := l.peek()
@@ -574,17 +660,16 @@ func (s *section) readPatch(l *lines) error {
 			return s.cut(l, continues)
 		}
 		m := hunkLine.FindSubmatch(line)
-		if m == nil || !more() {
+		if m == nil || !begun(numeral{text: string(m[1])}, partCount(nil, m[2], line), numeral{text: string(m[3])}, partCount(nil, m[4], line)) {
 			return errGrammar
 		}
 		oldCount, newCount := count(m[2]), count(m[4])
-		oldFirst, fits := oldFits(number(m[1]), oldCount)
-		if !fits {
-			return errGrammar
+		oldFirst, newFirst := number(m[1]), number(m[3])
+		if oldCount == 0 {
+			oldFirst++
 		}
-		newFirst, fits := newFits(number(m[3]), newCount, oldFirst, oldCount)
-		if !fits {
-			return errGrammar
+		if newCount == 0 {
+			newFirst++
 		}
 		l.pos = next
 		s.hunks++
@@ -703,6 +788,35 @@ func (s *section) readPatch(l *lines) error {
 		}
 		oldEnd, newEnd = oldFirst+oldCount, newFirst+newCount
 		ahead += newCount - oldCount
+	}
+}
+
+// span is the numbers that a count of lines may be: none, or one and more.
+func span(none bool) (from, to int) {
+	if none {
+		return 0, 0
+	}
+	return 1, maxNumeral
+}
+
+func bit(yes bool) int {
+	if yes {
+		return 1
+	}
+	return 0
+}
+
+// partCount is the count of a range as far as a header gives it: the digits
+// after a comma, which may still go on where nothing ends the range, one
+// line where the range ends without a count, and not begun otherwise.
+func partCount(comma, digits, end []byte) numeral {
+	switch {
+	case digits != nil:
+		return numeral{string(digits), end == nil}
+	case comma == nil && end != nil:
+		return numeral{text: "1"}
+	default:
+		return numeral{}
 	}
 }
 
