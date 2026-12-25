@@ -1219,6 +1219,41 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 		}
 		onlyOrigin(t, s.fixture, 5)
 	})
+	// A cause that is itself an error of the adapter is a cause like any
+	// other: the request was given up, and that is what the error says.
+	t.Run("with a cause that is an error of the adapter, before an answer", func(t *testing.T) {
+		s := newScene(t, "complete")
+		own := &bitbucket.Error{Kind: bitbucket.Timeout}
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		s.set(s.diffstat(), reply{serve: func(w http.ResponseWriter, r *http.Request) {
+			cancel(own)
+			<-r.Context().Done()
+		}})
+		captured, err := review.Capture(ctx, s.client, s.change())
+		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Interrupted || !errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, own) || captured.Comparison.Files != nil {
+			t.Errorf("Capture = %v", err)
+		}
+		onlyOrigin(t, s.fixture, 5)
+	})
+	t.Run("with a cause that is an error of the adapter, while the diff arrives", func(t *testing.T) {
+		s := newScene(t, "complete")
+		own := &bitbucket.Error{Kind: bitbucket.Timeout}
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		s.set(s.diff(), reply{serve: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			io.WriteString(w, "diff --git a/one b/one\n")
+			w.(http.Flusher).Flush()
+			cancel(own)
+			<-r.Context().Done()
+		}})
+		captured, err := review.Capture(ctx, s.client, s.change())
+		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Interrupted || !errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, own) || captured.Comparison.Files != nil {
+			t.Errorf("Capture = %v", err)
+		}
+		onlyOrigin(t, s.fixture, 6)
+	})
 	t.Run("past a time with a cause of its own", func(t *testing.T) {
 		s := newScene(t, "complete")
 		own := errors.New(remote + " https://elsewhere.example/" + marker)

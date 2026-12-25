@@ -33,6 +33,10 @@ type section struct {
 	// the whole content, or a file without content that was created or
 	// deleted.
 	settled bool
+	// noOld, noNew: the index line names no content, or that of a file
+	// without content, on that side. Such a side has no line to lose or to
+	// gain.
+	noOld, noNew bool
 	// gitlink: a mode says that the file is a commit of another repository.
 	gitlink bool
 	// binary: the section says that it does not show the content.
@@ -54,8 +58,22 @@ func (s *section) quoted() bool { return strings.Contains(s.header, `"`) }
 var errGrammar = errors.New("not a diff")
 
 // A path in quotes, as git writes it: no control character, and a quote or
-// a backslash only in one of the escapes.
-const quotedPath = `(?:[^"\\\x00-\x1f\x7f]|\\[abtnvfr"\\]|\\[0-3][0-7]{2})+`
+// a backslash only in one of the escapes. quotedEscape is every beginning
+// of an escape.
+const (
+	quotedUnit   = `(?:[^"\\\x00-\x1f\x7f]|\\[abtnvfr"\\]|\\[0-3][0-7]{2})`
+	quotedPath   = quotedUnit + `+`
+	quotedEscape = `\\(?:[0-3][0-7]?)?`
+)
+
+// quotedBegun is every beginning of a path in quotes on the side a or b,
+// short of its closing quote.
+func quotedBegun(side string) string {
+	return `"(?:` + side + `(?:/` + quotedUnit + `*(?:` + quotedEscape + `)?)?)?`
+}
+
+// quotedWhole is a path in quotes on the side a or b.
+func quotedWhole(side string) string { return `"` + side + `/` + quotedPath + `"` }
 
 var (
 	gitHeader    = []byte("diff --git ")
@@ -72,22 +90,44 @@ var (
 	indexLine  = regexp.MustCompile(`\Aindex ([0-9a-f]{4,64})\.\.([0-9a-f]{4,64})(?: ([0-7]{6}))?\z`)
 	binaryLine = regexp.MustCompile(`(?s)\ABinary files .+ and .+ differ\z`)
 	hunkLine   = regexp.MustCompile(`(?s)\A@@ -(0|[1-9][0-9]{0,8})(?:,(0|[1-9][0-9]{0,8}))? \+(0|[1-9][0-9]{0,8})(?:,(0|[1-9][0-9]{0,8}))? @@(?: .*)?\z`)
+	// Every beginning of such a first line that has a quote in it.
+	quotedTail = regexp.MustCompile(`(?s)\Adiff --git (?:` + quotedBegun("a") + `|` + quotedWhole("a") + `(?: (?:` + quotedBegun("b") + `|` + quotedWhole("b") + `|b(?:/[^"]*)?)?)?|a/[^"]+ (?:` + quotedBegun("b") + `|` + quotedWhole("b") + `))\z`)
 	// The first line of a section with a path in quotes: both paths, or
 	// either one beside a path that is written plainly and so has no quote.
 	quotedHeader = regexp.MustCompile(`(?s)\Adiff --git (?:"a/` + quotedPath + `" "b/` + quotedPath + `"|"a/` + quotedPath + `" b/[^"]+|a/[^"]+ "b/` + quotedPath + `")\z`)
 
-	// The beginnings of the lines that a section may have before its
-	// content, and of the content itself.
-	headerStarts = [][]byte{
-		[]byte("old mode "), []byte("new mode "), []byte("deleted file mode "), []byte("new file mode "),
-		[]byte("similarity index "), []byte("dissimilarity index "),
-		[]byte("rename from "), []byte("rename to "), []byte("copy from "), []byte("copy to "),
-		[]byte("index "), fromLabel, binaryPrefix, binaryPatch,
+	// Every beginning of what follows the first words of a line: of a mode,
+	// of a score, of the two names of an index line, of any text, of
+	// nothing, and of the ranges of a hunk. The ranges that are whole are
+	// captured: the old one, and the new one.
+	modePart  = regexp.MustCompile(`\A[0-7]{0,6}\z`)
+	scorePart = regexp.MustCompile(`\A(?:(?:0|[1-9][0-9]?|100)%?)?\z`)
+	indexPart = regexp.MustCompile(`\A(?:[0-9a-f]{0,64}|[0-9a-f]{4,64}\.|[0-9a-f]{4,64}\.\.[0-9a-f]{0,64}|[0-9a-f]{4,64}\.\.[0-9a-f]{4,64} [0-7]{0,6})\z`)
+	anyPart   = regexp.MustCompile(`(?s)\A.*\z`)
+	noPart    = regexp.MustCompile(`\A\z`)
+	hunkPart  = regexp.MustCompile(`(?s)\A(?:` + lineNumber + `,?|` + lineNumber + `,` + lineNumber + `|(` + lineNumber + `)(?:,(` + lineNumber + `))? (?:\+?|\+` + lineNumber + `,?|\+` + lineNumber + `,` + lineNumber + `|\+(` + lineNumber + `)(?:,(` + lineNumber + `))? (?:@(?:@(?: .*)?)?)?))?\z`)
+
+	// The lines that a section may have before its content, by their first
+	// words, and what begins the content, which has no kind.
+	headerLines = []struct {
+		kind string // as a preamble knows it
+		word string
+		rest *regexp.Regexp
+	}{
+		{"old mode", "old mode ", modePart}, {"new mode", "new mode ", modePart},
+		{"deleted file mode", "deleted file mode ", modePart}, {"new file mode", "new file mode ", modePart},
+		{"similarity index", "similarity index ", scorePart}, {"dissimilarity index", "dissimilarity index ", scorePart},
+		{"rename from", "rename from ", anyPart}, {"rename to", "rename to ", anyPart},
+		{"copy from", "copy from ", anyPart}, {"copy to", "copy to ", anyPart},
+		{"index", "index ", indexPart},
+		{"", "--- ", anyPart}, {"", "Binary files ", anyPart}, {"", "GIT binary patch", noPart},
 	}
 )
 
 const (
-	devNull = "/dev/null"
+	// A number of a line or of lines in the header of a hunk.
+	lineNumber = `(?:0|[1-9][0-9]{0,8})`
+	devNull    = "/dev/null"
 	// The mode of a commit of another repository in the place of a file.
 	gitlinkMode = "160000"
 	// The names that git gives to the content of a file without content, by
@@ -126,10 +166,12 @@ func (l *lines) peek() (line []byte, next int, ok bool) {
 // labels, in a hunk. Anything else that is not the grammar of a diff is
 // errGrammar.
 //
-// The data may end in a part of a line. Where that part can be the beginning
-// of a line that the last section may have next, it belongs to that section,
-// which is then cut short. Where it can only be the beginning of a further
-// section, it is returned as tail. Any other part is errGrammar.
+// The data may end in a part of a line. Where some line that the last
+// section may have next begins with that part, it belongs to that section,
+// which is then cut short. A part that no such line begins with, by its form
+// or by what the section said before, is not excused by the cut. Where it
+// can only be the beginning of a further section, it is returned as tail.
+// Any other part is errGrammar.
 func parseDiff(data []byte) (sections []section, tail string, err error) {
 	l := &lines{data: data}
 	for {
@@ -149,9 +191,12 @@ func parseDiff(data []byte) (sections []section, tail string, err error) {
 		s.raw = data[start:l.pos]
 		sections = append(sections, s)
 	}
-	// What no section took as its own is the beginning of a further one.
+	// What no section took as its own is the beginning of a further one:
+	// of its first words, or of a first line, which with a quote in it has
+	// to be the beginning of one with a path in quotes.
 	if rest := data[l.pos:]; len(rest) > 0 {
-		if !bytes.HasPrefix(rest, gitHeader) && !bytes.HasPrefix(gitHeader, rest) {
+		if !bytes.HasPrefix(rest, gitHeader) && !bytes.HasPrefix(gitHeader, rest) ||
+			bytes.IndexByte(rest, '"') >= 0 && !quotedTail.Match(rest) {
 			return nil, "", errGrammar
 		}
 		tail = string(rest)
@@ -160,25 +205,33 @@ func parseDiff(data []byte) (sections []section, tail string, err error) {
 }
 
 // cut takes what the data ends in when no whole line is left: nothing, the
-// beginning of a further section, which stays where it is, or the beginning
-// of one of the lines that the section may have next. Such a part belongs to
-// the section, which is then cut short. Any other part is no diff.
-func (s *section) cut(l *lines, starts ...[]byte) error {
+// beginning of a further section, which stays where it is, or a part of a
+// line that the section may have next, which continues says. Such a part
+// belongs to the section, which is then cut short. Any other part is no
+// diff.
+func (s *section) cut(l *lines, continues func(part []byte) bool) error {
 	part := l.data[l.pos:]
 	if len(part) == 0 || bytes.HasPrefix(part, gitHeader) {
 		return nil
 	}
-	for _, start := range starts {
-		if bytes.HasPrefix(part, start) || bytes.HasPrefix(start, part) {
-			s.truncated = true
-			l.pos = len(l.data)
-			return nil
-		}
+	if continues != nil && continues(part) {
+		s.truncated = true
+		l.pos = len(l.data)
+		return nil
 	}
 	if bytes.HasPrefix(gitHeader, part) {
 		return nil
 	}
 	return errGrammar
+}
+
+// begins reports whether a line of the word, and of what may follow it,
+// begins with the part.
+func begins(part []byte, word string, rest *regexp.Regexp) bool {
+	if len(part) <= len(word) {
+		return strings.HasPrefix(word, string(part))
+	}
+	return bytes.HasPrefix(part, []byte(word)) && rest.Match(part[len(word):])
 }
 
 // preamble is what the lines of a section before its content said.
@@ -191,13 +244,88 @@ type preamble struct {
 	before, after string
 }
 
+// The lines that only come together.
+var pairs = [...][2]string{{"old mode", "new mode"}, {"rename from", "rename to"}, {"copy from", "copy to"}}
+
+// conflict reports whether the lines cannot all be of one section: a file
+// is not new and gone at once, not renamed and copied at once, a score is
+// one of the two, and a file that is new or gone has neither an old mode, a
+// score, nor another name.
+func (p *preamble) conflict() bool {
+	seen := p.seen
+	created, deleted := seen["new file mode"], seen["deleted file mode"]
+	renamed := seen["rename from"] || seen["rename to"]
+	copied := seen["copy from"] || seen["copy to"]
+	similar, dissimilar := seen["similarity index"], seen["dissimilarity index"]
+	return created && deleted || renamed && copied || similar && dissimilar ||
+		(created || deleted) && (seen["old mode"] || seen["new mode"] || renamed || copied || similar || dissimilar)
+}
+
+// valid reports whether the lines can be all the lines before the content
+// of a section. ends says that the section ends with them: no content
+// follows.
+//
+// A section that ends right after the first line of a pair, or after a
+// similarity, which is that of a rename or of a copy whose lines follow it,
+// was cut short there. A first line whose second never comes before the
+// content, and a second line alone, are no diff.
+func (p *preamble) valid(ends bool) (cut, ok bool) {
+	if p.conflict() {
+		return false, false
+	}
+	for _, pair := range pairs {
+		switch first, second := p.seen[pair[0]], p.seen[pair[1]]; {
+		case first == second:
+		case ends && first && p.last == pair[0]:
+			cut = true
+		default:
+			return false, false
+		}
+	}
+	if p.seen["similarity index"] && !p.seen["rename from"] && !p.seen["copy from"] {
+		if !ends || p.last != "similarity index" {
+			return false, false
+		}
+		cut = true
+	}
+	return cut, true
+}
+
+// admits reports whether a line of the kind may come next: one that the
+// section does not have yet and that does not conflict with what it has.
+// The kind of no name is the content, which may begin where the lines
+// before it are whole.
+func (p *preamble) admits(kind string) bool {
+	if kind == "" {
+		_, ok := p.valid(false)
+		return ok
+	}
+	if p.seen[kind] {
+		return false
+	}
+	p.seen[kind] = true
+	conflict := p.conflict()
+	delete(p.seen, kind)
+	return !conflict
+}
+
 // read takes the lines of one section, after its first.
 func (s *section) read(l *lines) error {
 	p := &preamble{seen: map[string]bool{}}
+	// A part of a line at the end is of this section where a line that may
+	// come next begins with it.
+	continues := func(part []byte) bool {
+		for _, line := range headerLines {
+			if begins(part, line.word, line.rest) && p.admits(line.kind) {
+				return true
+			}
+		}
+		return false
+	}
 	for {
 		line, next, ok := l.peek()
 		if !ok {
-			if err := s.cut(l, headerStarts...); err != nil {
+			if err := s.cut(l, continues); err != nil {
 				return err
 			}
 			break
@@ -255,38 +383,38 @@ func (s *section) read(l *lines) error {
 
 // settle takes from the lines before the content what the section says of
 // its file. ends says that the section ends with them: no content follows.
-//
-// Two lines that only come together are a pair. A section that ends right
-// after the first of a pair was cut short there. A first line that anything
-// else follows, and a second line alone, are no diff.
 func (s *section) settle(p *preamble, ends bool) error {
 	seen := p.seen
-	for _, pair := range [...][2]string{{"old mode", "new mode"}, {"rename from", "rename to"}, {"copy from", "copy to"}} {
-		switch first, second := seen[pair[0]], seen[pair[1]]; {
-		case first == second:
-		case ends && first && p.last == pair[0]:
-			s.truncated = true
-		default:
-			return errGrammar
-		}
+	cut, ok := p.valid(ends)
+	if !ok {
+		return errGrammar
+	}
+	if cut {
+		s.truncated = true
 	}
 	s.created, s.deleted = seen["new file mode"], seen["deleted file mode"]
 	renamed, copied := seen["rename from"], seen["copy from"]
 	similar := seen["similarity index"]
 	scored := similar || seen["dissimilarity index"]
-	if s.created && s.deleted || renamed && copied || similar && seen["dissimilarity index"] ||
-		(s.created || s.deleted) && (seen["old mode"] || renamed || copied || scored) {
-		return errGrammar
-	}
-	// A similarity is that of a rename or of a copy, whose lines follow it.
-	if similar && !renamed && !copied {
-		if !ends || p.last != "similarity index" {
-			return errGrammar
-		}
-		s.truncated = true
-	}
 	if copied {
 		s.form = true
+	}
+	// Where the lines say that there is no content to show, they say so
+	// whatever follows them: a file without content that was created or
+	// deleted, by the names of its content, and a rename of the whole
+	// content. Git writes a similarity of 100% also for content that
+	// differs, the same lines in another order, and then with an index
+	// line. So a rename says it only where all of its lines arrived.
+	indexed := seen["index"]
+	s.noOld = indexed && (unborn(p.before) || empty(p.before))
+	s.noNew = indexed && (unborn(p.after) || empty(p.after))
+	switch {
+	case s.created:
+		s.settled = indexed && unborn(p.before) && empty(p.after)
+	case s.deleted:
+		s.settled = indexed && empty(p.before) && unborn(p.after)
+	case renamed:
+		s.settled = similar && p.score == "100" && !indexed && !s.truncated
 	}
 	if !ends {
 		s.headed = true
@@ -294,24 +422,15 @@ func (s *section) settle(p *preamble, ends bool) error {
 	}
 
 	// The section shows no content. That is all of it only where its lines
-	// say that there is none to show: a rename of the whole content, a file
-	// without content that was created or deleted, or a mode alone. Anywhere
-	// else the section was cut short before its content.
-	indexed := seen["index"]
+	// say that there is none to show, or where they are a mode alone.
+	// Anywhere else the section was cut short before its content.
 	whole := false
 	switch {
 	case s.truncated:
 	case len(seen) == 0, copied:
 		// A first line and nothing else says nothing about the file.
 		s.form, whole = true, true
-	case s.created:
-		s.settled = indexed && unborn(p.before) && empty(p.after)
-		whole = s.settled
-	case s.deleted:
-		s.settled = indexed && empty(p.before) && unborn(p.after)
-		whole = s.settled
-	case renamed:
-		s.settled = similar && p.score == "100" && !indexed
+	case s.created, s.deleted, renamed:
 		whole = s.settled
 	default:
 		whole = seen["old mode"] && !indexed && !scored
@@ -346,7 +465,7 @@ func (s *section) readBinary(l *lines) error {
 			return errGrammar
 		}
 		if _, _, ok := l.peek(); !ok {
-			return s.cut(l)
+			return s.cut(l, nil)
 		}
 		return nil
 	}
@@ -380,7 +499,7 @@ func (s *section) readPatch(l *lines) error {
 	if !ok || bytes.HasPrefix(line, gitHeader) {
 		s.truncated = true
 		if !ok {
-			return s.cut(l, toLabel)
+			return s.cut(l, func(part []byte) bool { return begins(part, string(toLabel), anyPart) })
 		}
 		return nil
 	}
@@ -395,50 +514,76 @@ func (s *section) readPatch(l *lines) error {
 	oldEnd, newEnd, ahead := 1, 1, 0
 	// A side is over when its last line has no line feed.
 	oldOver, newOver := false, false
+	// more reports whether a further hunk may come. A hunk is apart from
+	// the one before it by lines that both sides have. After the last line
+	// of either side there are none. A file that is created or deleted has
+	// one hunk, which is the whole of its one side.
+	more := func() bool {
+		return !oldOver && !newOver && !((s.created || s.deleted) && s.hunks > 0)
+	}
+	// oldFits and newFits check the two ranges of a further hunk, and give
+	// the first line of each. A range of no lines names the line that it
+	// follows. The ranges are in order, without overlap, and as far apart on
+	// the two sides as the hunks before moved them. A file that is created
+	// has no old line, and one that is deleted no new line.
+	oldFits := func(start, n int) (first int, ok bool) {
+		first = start
+		if n == 0 {
+			first++
+		}
+		return first, first >= 1 && first >= oldEnd && (!s.created || start == 0 && n == 0) && (!s.deleted || start == 1)
+	}
+	newFits := func(start, n, oldFirst, oldCount int) (first int, ok bool) {
+		first = start
+		if n == 0 {
+			first++
+		}
+		return first, first >= 1 && first >= newEnd && first-oldFirst == ahead && (oldCount > 0 || n > 0) &&
+			(!s.created || start == 1) && (!s.deleted || start == 0 && n == 0)
+	}
+	// continues reports whether the header of a further hunk begins with
+	// the part. A range that the part gives whole is held to what a whole
+	// header is held to. A number that may still go on is not known.
+	continues := func(part []byte) bool {
+		if !more() || !begins(part, string(hunkStart), hunkPart) {
+			return false
+		}
+		if len(part) <= len(hunkStart) {
+			return true
+		}
+		m := hunkPart.FindSubmatch(part[len(hunkStart):])
+		if m[1] == nil {
+			return true
+		}
+		oldFirst, fits := oldFits(number(m[1]), count(m[2]))
+		if !fits || m[3] == nil {
+			return fits
+		}
+		_, fits = newFits(number(m[3]), count(m[4]), oldFirst, count(m[2]))
+		return fits
+	}
 	for {
 		line, next, ok := l.peek()
 		if !ok || bytes.HasPrefix(line, gitHeader) {
 			if s.hunks == 0 {
 				s.truncated = true
 			}
-			switch {
-			case ok:
+			if ok {
 				return nil
-			case oldOver || newOver:
-				return s.cut(l)
-			default:
-				return s.cut(l, hunkStart)
 			}
+			return s.cut(l, continues)
 		}
 		m := hunkLine.FindSubmatch(line)
-		// A hunk is apart from the one before it by lines that both sides
-		// have. After the last line of either side there are none, and so
-		// no further hunk.
-		if m == nil || oldOver || newOver {
+		if m == nil || !more() {
 			return errGrammar
 		}
-		oldStart, oldCount := number(m[1]), count(m[2])
-		newStart, newCount := number(m[3]), count(m[4])
-		// A file that is created has no old line, and one that is deleted
-		// no new line: one hunk, which is the whole of the other side.
-		if s.created && (s.hunks > 0 || oldStart != 0 || oldCount != 0 || newStart != 1) ||
-			s.deleted && (s.hunks > 0 || newStart != 0 || newCount != 0 || oldStart != 1) {
+		oldCount, newCount := count(m[2]), count(m[4])
+		oldFirst, fits := oldFits(number(m[1]), oldCount)
+		if !fits {
 			return errGrammar
 		}
-		// A range of no lines names the line that it follows.
-		oldFirst, newFirst := oldStart, newStart
-		if oldCount == 0 {
-			oldFirst++
-		}
-		if newCount == 0 {
-			newFirst++
-		}
-		if oldCount == 0 && newCount == 0 || oldFirst < 1 || newFirst < 1 {
-			return errGrammar
-		}
-		// In order, without overlap, and as far apart on the two sides as
-		// the hunks before it moved them.
-		if oldFirst < oldEnd || newFirst < newEnd || newFirst-oldFirst != ahead {
+		newFirst, fits := newFits(number(m[3]), newCount, oldFirst, oldCount)
+		if !fits {
 			return errGrammar
 		}
 		l.pos = next

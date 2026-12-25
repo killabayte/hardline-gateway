@@ -350,14 +350,13 @@ func reconcile(entries []entry, sections []section, tail string) (forge.Comparis
 		if s.copyFrom != "" {
 			// A copy names where it is from and what it made, in its first
 			// line and once more below it. The list has what it made as a
-			// new file.
+			// new file, and as nothing else: a file that the list has as
+			// renamed was not copied, whatever its first line fits.
 			to, cut := strings.CutPrefix(s.header, "diff --git a/"+s.copyFrom+" b/")
 			if !cut || s.copyTo != "" && s.copyTo != to {
 				return forge.Comparison{}, inconsistent
 			}
-			if !listed {
-				of, listed = created[to]
-			}
+			of, listed = created[to]
 		}
 		if _, twice := found[of]; !listed || twice {
 			// A changed file that the list does not have, or two patches
@@ -382,7 +381,10 @@ func reconcile(entries []entry, sections []section, tail string) (forge.Comparis
 	if tail != "" {
 		owned := false
 		for i, e := range entries {
-			if found[i] == nil && (e.begins(tail, false) || room > 0 && e.begins(tail, true)) {
+			// A file whose section may be in quotes is without a section
+			// only while there are more such files than sections in quotes.
+			free := found[i] == nil && (room > 0 || !e.hidden() && !e.unsure())
+			if free && (e.begins(tail, false) || e.begins(tail, true)) {
 				owned = true
 				break
 			}
@@ -433,9 +435,14 @@ func reconcile(entries []entry, sections []section, tail string) (forge.Comparis
 				// More lines than the list counts. Nothing that a cut took
 				// away takes a line back.
 				return forge.Comparison{}, inconsistent
-			case s.settled && (e.added > 0 || e.removed > 0):
+			case s.settled && (e.added > 0 || e.removed > 0 || s.hunks > 0):
 				// The section says that there is no content to show, and
-				// the list counts lines of it.
+				// the list counts lines of it, or the section shows some
+				// all the same.
+				return forge.Comparison{}, inconsistent
+			case s.noNew && (e.added > 0 || s.added > 0), s.noOld && (e.removed > 0 || s.removed > 0):
+				// The section says that a side has no content, and the
+				// list or the section itself counts lines of that side.
 				return forge.Comparison{}, inconsistent
 			case s.truncated:
 				gap(forge.Truncated)

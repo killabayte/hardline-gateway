@@ -158,6 +158,7 @@ func TestReconcile(t *testing.T) {
 	deleted := "diff --git a/n b/n\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/n\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
 	renamed := "diff --git a/o b/n\nsimilarity index 100%\nrename from o\nrename to n\n"
 	copied := "diff --git a/o b/n\nsimilarity index 100%\ncopy from o\ncopy to n\n"
+	empty := "diff --git a/n b/n\nnew file mode 100644\nindex 0000000..e69de29\n"
 	added := entry{status: forge.Added, newPath: "n", added: 1}
 	removed := entry{status: forge.Removed, oldPath: "n", removed: 1}
 	moved := entry{status: forge.Renamed, oldPath: "o", newPath: "n"}
@@ -185,19 +186,26 @@ func TestReconcile(t *testing.T) {
 		"a name with a space and no tabulator":  {[]entry{modified("a b", 1, 1)}, "diff --git a/a b b/a b\n--- a/a b\n+++ b/a b\n@@ -1 +1 @@\n-a\n+b\n", 0, map[string][]forge.Gap{"a b": nil}},
 
 		// Missing or not read: a gap of the file.
-		"no patch for one file":               {[]entry{modified("one", 1, 1), modified("two", 1, 0)}, one, 0, map[string][]forge.Gap{"one": nil, "two": {forge.NoPatch}}},
-		"no diff at all":                      {[]entry{modified("one", 1, 1), modified("two", 1, 0)}, "", 0, map[string][]forge.Gap{"one": {forge.NoPatch}, "two": {forge.NoPatch}}},
-		"binary content":                      {[]entry{modified("pic", 0, 0)}, binary, 0, map[string][]forge.Gap{"pic": {forge.Binary}}},
-		"binary by its attribute":             {[]entry{{status: forge.Modified, oldPath: "pic", newPath: "pic", binary: true}}, binary, 0, map[string][]forge.Gap{"pic": {forge.Binary}}},
-		"binary by its attribute only":        {[]entry{{status: forge.Modified, oldPath: "one", newPath: "one", added: 1, removed: 1, binary: true}}, one, 0, map[string][]forge.Gap{"one": {forge.Binary}}},
-		"a stored large file":                 {[]entry{{status: forge.Modified, oldPath: "one", newPath: "one", added: 1, removed: 1, kind: true}}, one, 0, map[string][]forge.Gap{"one": {forge.UnsupportedKind}}},
-		"a hunk cut at the end":               {[]entry{modified("one", 3, 3)}, "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1,3 +1,3 @@\n-a\n", 0, map[string][]forge.Gap{"one": {forge.Truncated}}},
-		"a hunk cut by the next file":         {[]entry{modified("one", 3, 3), modified("two", 1, 0)}, "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1,3 +1,3 @@\n-a\n" + two, 0, map[string][]forge.Gap{"one": {forge.Truncated}, "two": nil}},
-		"a cut hunk whose count would differ": {[]entry{modified("one", 9, 9)}, "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1,3 +1,3 @@\n-a\n", 0, map[string][]forge.Gap{"one": {forge.Truncated}}},
-		"the end in the middle of a line":     {[]entry{modified("one", 1, 1)}, strings.TrimSuffix(one, "\n"), 0, map[string][]forge.Gap{"one": {forge.Truncated}}},
-		"the end in the next first line":      {[]entry{modified("one", 1, 1), modified("two", 1, 0)}, one + "diff --git a/two b", 0, map[string][]forge.Gap{"one": nil, "two": {forge.NoPatch}}},
-		"the end in a first line in quotes":   {[]entry{modified("one", 1, 1), modified(`q"x`, 1, 0)}, one + "diff --git \"a/q\\\"", 0, map[string][]forge.Gap{"one": nil, `q"x`: {forge.UnsupportedPath}}},
-		"lines that the patch does not show":  {[]entry{modified("s", 2, 0)}, "diff --git a/s b/s\nindex 1111111..2222222 100644\n", 0, map[string][]forge.Gap{"s": {forge.Truncated}}},
+		"no patch for one file":                                           {[]entry{modified("one", 1, 1), modified("two", 1, 0)}, one, 0, map[string][]forge.Gap{"one": nil, "two": {forge.NoPatch}}},
+		"no diff at all":                                                  {[]entry{modified("one", 1, 1), modified("two", 1, 0)}, "", 0, map[string][]forge.Gap{"one": {forge.NoPatch}, "two": {forge.NoPatch}}},
+		"binary content":                                                  {[]entry{modified("pic", 0, 0)}, binary, 0, map[string][]forge.Gap{"pic": {forge.Binary}}},
+		"binary by its attribute":                                         {[]entry{{status: forge.Modified, oldPath: "pic", newPath: "pic", binary: true}}, binary, 0, map[string][]forge.Gap{"pic": {forge.Binary}}},
+		"binary by its attribute only":                                    {[]entry{{status: forge.Modified, oldPath: "one", newPath: "one", added: 1, removed: 1, binary: true}}, one, 0, map[string][]forge.Gap{"one": {forge.Binary}}},
+		"a stored large file":                                             {[]entry{{status: forge.Modified, oldPath: "one", newPath: "one", added: 1, removed: 1, kind: true}}, one, 0, map[string][]forge.Gap{"one": {forge.UnsupportedKind}}},
+		"a hunk cut at the end":                                           {[]entry{modified("one", 3, 3)}, "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1,3 +1,3 @@\n-a\n", 0, map[string][]forge.Gap{"one": {forge.Truncated}}},
+		"a hunk cut by the next file":                                     {[]entry{modified("one", 3, 3), modified("two", 1, 0)}, "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1,3 +1,3 @@\n-a\n" + two, 0, map[string][]forge.Gap{"one": {forge.Truncated}, "two": nil}},
+		"a cut hunk whose count would differ":                             {[]entry{modified("one", 9, 9)}, "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1,3 +1,3 @@\n-a\n", 0, map[string][]forge.Gap{"one": {forge.Truncated}}},
+		"the end in the middle of a line":                                 {[]entry{modified("one", 1, 1)}, strings.TrimSuffix(one, "\n"), 0, map[string][]forge.Gap{"one": {forge.Truncated}}},
+		"the end in the next first line":                                  {[]entry{modified("one", 1, 1), modified("two", 1, 0)}, one + "diff --git a/two b", 0, map[string][]forge.Gap{"one": nil, "two": {forge.NoPatch}}},
+		"the end in a first line in quotes":                               {[]entry{modified("one", 1, 1), modified(`q"x`, 1, 0)}, one + "diff --git \"a/q\\\"", 0, map[string][]forge.Gap{"one": nil, `q"x`: {forge.UnsupportedPath}}},
+		"two files outside ASCII, one section in quotes, and a beginning": {[]entry{modified("файл", 1, 1), modified("фото", 1, 0)}, nonASCIIPatch + "diff --git a/ф", 0, map[string][]forge.Gap{"файл": {forge.UnsupportedPath}, "фото": {forge.UnsupportedPath}}},
+		"an empty new file with a label and no line listed":               {[]entry{{status: forge.Added, newPath: "n"}}, empty + "--- /dev/null\n", 0, map[string][]forge.Gap{"n": {forge.Truncated}}},
+		"a rename of the whole content cut in its next line, where the list counts lines": {[]entry{{status: forge.Renamed, oldPath: "o", newPath: "n", added: 1, removed: 1}}, renamed + "index 11", 0, map[string][]forge.Gap{"n": {forge.Truncated}}},
+		"a rename from and the end, where the list counts lines":                          {[]entry{{status: forge.Renamed, oldPath: "o", newPath: "n", added: 1, removed: 1}}, "diff --git a/o b/n\nsimilarity index 100%\nrename from o\n", 0, map[string][]forge.Gap{"n": {forge.Truncated}}},
+		"the same lines in another order under a new name":                                {[]entry{{status: forge.Renamed, oldPath: "o", newPath: "n", added: 1, removed: 1}}, renamed + "index 1111111..2222222 100644\n--- a/o\n+++ b/n\n@@ -1,2 +1,2 @@\n-a\n b\n+a\n", 0, map[string][]forge.Gap{"n": nil}},
+		"a file left without content":                                                     {[]entry{modified("n", 0, 1)}, "diff --git a/n b/n\nindex 1111111..e69de29 100644\n--- a/n\n+++ b/n\n@@ -1 +0,0 @@\n-a\n", 0, map[string][]forge.Gap{"n": nil}},
+		"a file that had no content":                                                      {[]entry{modified("n", 1, 0)}, "diff --git a/n b/n\nindex e69de29..1111111 100644\n--- a/n\n+++ b/n\n@@ -0,0 +1 @@\n+a\n", 0, map[string][]forge.Gap{"n": nil}},
+		"lines that the patch does not show":                                              {[]entry{modified("s", 2, 0)}, "diff --git a/s b/s\nindex 1111111..2222222 100644\n", 0, map[string][]forge.Gap{"s": {forge.Truncated}}},
 		// A binary file whose section was cut before it said so looks like
 		// an empty one, and is not taken for one.
 		"a new file cut before its content":   {[]entry{{status: forge.Added, newPath: "n"}, modified("one", 1, 1)}, "diff --git a/n b/n\nnew file mode 100644\nindex 0000000..1111111\n" + one, 0, map[string][]forge.Gap{"n": {forge.Truncated}, "one": nil}},
@@ -271,6 +279,22 @@ func TestReconcile(t *testing.T) {
 		// short: lines that the list counts for its file contradict it.
 		"a rename alone where the list counts lines":    {[]entry{{status: forge.Renamed, oldPath: "o", newPath: "n", removed: 3}}, renamed, forge.Inconsistent, nil},
 		"an empty new file where the list counts lines": {[]entry{{status: forge.Added, newPath: "n", added: 2}}, "diff --git a/n b/n\nnew file mode 100644\nindex 0000000..e69de29\n", forge.Inconsistent, nil},
+		// What the lines before the content say of it holds whatever follows
+		// them.
+		"an empty new file with a label, where the list counts lines":  {[]entry{{status: forge.Added, newPath: "n", added: 2}}, empty + "--- /dev/null\n", forge.Inconsistent, nil},
+		"an empty new file that shows the lines of the list":           {[]entry{{status: forge.Added, newPath: "n", added: 2}}, empty + "--- /dev/null\n+++ b/n\n@@ -0,0 +1,2 @@\n+a\n+b\n", forge.Inconsistent, nil},
+		"an empty new file that shows a line, none listed":             {[]entry{{status: forge.Added, newPath: "n"}}, empty + "--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+a\n", forge.Inconsistent, nil},
+		"an empty file that is gone and shows its line":                {[]entry{removed}, "diff --git a/n b/n\ndeleted file mode 100644\nindex e69de29..0000000\n--- a/n\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n", forge.Inconsistent, nil},
+		"a rename of the whole content that shows a change":            {[]entry{{status: forge.Renamed, oldPath: "o", newPath: "n", added: 1, removed: 1}}, renamed + "--- a/o\n+++ b/n\n@@ -1 +1 @@\n-a\n+b\n", forge.Inconsistent, nil},
+		"a rename of the whole content that shows a hunk":              {[]entry{moved}, renamed + "--- a/o\n+++ b/n\n@@ -1 +1 @@\n a\n", forge.Inconsistent, nil},
+		"a file left without content, where the list counts new lines": {[]entry{modified("n", 2, 1)}, "diff --git a/n b/n\nindex 1111111..e69de29 100644\n--- a/n\n", forge.Inconsistent, nil},
+		"a file left without content that shows a new line":            {[]entry{modified("n", 1, 1)}, "diff --git a/n b/n\nindex 1111111..e69de29 100644\n--- a/n\n+++ b/n\n@@ -1 +1 @@\n-a\n+b\n", forge.Inconsistent, nil},
+		"a file that had no content, where the list counts lost lines": {[]entry{modified("n", 1, 1)}, "diff --git a/n b/n\nindex e69de29..1111111 100644\n--- a/n\n+++ b/n\n@@ -0,0 +1 @@\n+a\n", forge.Inconsistent, nil},
+		// One listed file is not the owner of a whole section and of the
+		// beginning of another.
+		"one file outside ASCII, its section in quotes, and a beginning": {[]entry{modified("файл", 1, 1)}, nonASCIIPatch + "diff --git a/ф", forge.Inconsistent, nil},
+		// A file that the list has as renamed was not copied.
+		"listed as renamed, patched as a copy": {[]entry{moved}, copied, forge.Inconsistent, nil},
 		// The beginning of a further section, which no listed file can own.
 		"a cut first line of no listed file, beside a gap": {[]entry{modified("one", 1, 1), modified("pic", 0, 0)}, one + binary + "diff --git a/extra b/extra", forge.Inconsistent, nil},
 		"a cut first line of a file that has its section":  {[]entry{modified("one", 1, 1), modified("pic", 0, 0)}, one + binary + "diff --git a/one b/o", forge.Inconsistent, nil},

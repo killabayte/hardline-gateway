@@ -401,15 +401,14 @@ func (e *Error) Is(target error) bool {
 // failed names the class of a failure during a request. A request whose
 // context has ended failed of that, whatever error the transport gives for
 // it: the transport hands on the cause that a caller set, which is neither
-// of the two errors of a context and may hold any text.
+// of the two errors of a context, may hold any text, and may be an error of
+// this package. Only while the context lives does the error itself say what
+// failed.
 func failed(ctx context.Context, err error) *Error {
-	var own *Error
-	switch ended := ctx.Err(); {
-	case errors.As(err, &own):
-		return own
-	case ended == context.Canceled:
+	switch ctx.Err() {
+	case context.Canceled:
 		return &Error{Kind: Interrupted}
-	case ended == context.DeadlineExceeded:
+	case context.DeadlineExceeded:
 		return &Error{Kind: Timeout}
 	default:
 		return failure(err)
