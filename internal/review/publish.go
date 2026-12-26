@@ -247,25 +247,38 @@ const (
 
 // talkNow asks for the discussion as it is now.
 //
-// Where it is whole, says what the captured one did, and lacks nothing but
-// comments of this submission that it has not shown yet, it is asked for
-// again, once for a submission and within the limits above. Nothing else is
-// asked for twice: not a discussion that says something else, that has a gap
-// or that could not be read, and not one that has lost a comment again. What
-// is returned is the last one that came in time. open is that of saysTheSame.
+// Once in a submission, when it has published comments, it is asked for
+// within the limits above, the first time included. Where it is whole, says
+// what the captured one did, and lacks nothing but comments of this
+// submission that it has not shown yet, it is asked for again. Nothing else
+// is asked for twice: not a discussion that says something else, that has a
+// gap or that could not be read, and not one that has lost a comment again.
+// What is returned is the last one that came in time, and an error where
+// none did. open is that of saysTheSame.
 func (r *Review) talkNow(ctx context.Context, from Source, own *confirmed, open string) (forge.ThreadSet, error) {
 	if err := gaveUp(ctx); err != nil {
 		return forge.ThreadSet{}, err
 	}
-	limit := time.Now().Add(lookLimit)
-	now, err := from.Threads(ctx, r.on())
-	if err != nil || own.waited || len(own.comments) == 0 {
-		return now, err
+	if own.waited || len(own.comments) == 0 {
+		return from.Threads(ctx, r.on())
 	}
 	own.waited = true
+	under, end := context.WithTimeout(ctx, lookLimit)
+	defer end()
+	now, late, err := r.talkInTime(ctx, under, from)
+	if late {
+		err = gaveUp(under)
+	}
+	if err != nil {
+		return forge.ThreadSet{}, err
+	}
 	shown := make([]bool, len(own.comments))
 	for again := 1; again < looks && r.lacksItsOwn(now, own.comments, shown, open); again++ {
-		next, late, err := r.talkAgain(ctx, from, limit)
+		select {
+		case <-time.After(lookPause):
+		case <-under.Done():
+		}
+		next, late, err := r.talkInTime(ctx, under, from)
 		if err != nil {
 			return forge.ThreadSet{}, err
 		}
@@ -277,15 +290,12 @@ func (r *Review) talkNow(ctx context.Context, from Source, own *confirmed, open 
 	return now, nil
 }
 
-// talkAgain asks for the discussion once more after a pause. late: there was
-// no time for it.
-func (r *Review) talkAgain(ctx context.Context, from Source, limit time.Time) (now forge.ThreadSet, late bool, err error) {
-	under, end := context.WithDeadline(ctx, limit)
-	defer end()
-	select {
-	case <-time.After(lookPause):
+// talkInTime asks for the discussion while under lasts, which ends with ctx
+// or before it. late: there is no answer that came in time, though ctx still
+// lasts.
+func (r *Review) talkInTime(ctx, under context.Context, from Source) (now forge.ThreadSet, late bool, err error) {
+	if under.Err() == nil {
 		now, err = from.Threads(under, r.on())
-	case <-under.Done():
 	}
 	if gone := gaveUp(ctx); gone != nil {
 		return forge.ThreadSet{}, false, gone

@@ -57,30 +57,67 @@ type writeGuard struct {
 }
 
 func (g writeGuard) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !permittedWrite(req, g.repo) {
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
+	checked, ok := permittedWrite(req, g.repo)
+	if !ok {
 		return nil, &Error{Kind: Destination}
 	}
-	return g.next.RoundTrip(req)
+	return g.next.RoundTrip(checked)
 }
 
-func permittedWrite(req *http.Request, repo forge.Repo) bool {
+// writeHeader has the names of what a Publisher says in the header of a
+// request.
+var writeHeader = []string{"Accept", "Authorization", "Content-Type", "User-Agent"}
+
+// permittedWrite returns the request as it may leave. Its body is the one
+// that was checked here, byte for byte.
+func permittedWrite(req *http.Request, repo forge.Repo) (checked *http.Request, ok bool) {
 	if req.Method != http.MethodPost || !atOrigin(req) || req.URL.RawQuery != "" {
-		return false
+		return nil, false
 	}
-	// Nothing by which the transport could send the request a second time.
-	if req.GetBody != nil || req.Header["Idempotency-Key"] != nil || req.Header["X-Idempotency-Key"] != nil {
-		return false
+	// Nothing by which the transport could send the request a second time:
+	// no way to get the body again, and no key, which counts by its name
+	// alone. Nor anything else that is not said here.
+	if req.GetBody != nil {
+		return nil, false
 	}
-	rest, ok := strings.CutPrefix(req.URL.Path, byID(repo))
+	for name := range req.Header {
+		if !slices.Contains(writeHeader, name) {
+			return nil, false
+		}
+	}
+	rest, own := strings.CutPrefix(req.URL.Path, byID(repo))
 	bare := req.Body == nil || req.Body == http.NoBody
 	switch {
-	case !ok:
-		return false
-	case commentsRest.MatchString(rest):
-		return !bare && req.ContentLength > 0 && req.Header.Get("Content-Type") == "application/json"
-	default:
-		return approveRest.MatchString(rest) && bare && req.ContentLength == 0
+	case !own:
+		return nil, false
+	case approveRest.MatchString(rest):
+		return req, bare && req.ContentLength == 0
+	case !commentsRest.MatchString(rest) || bare || req.Header.Get("Content-Type") != "application/json":
+		return nil, false
 	}
+	body, err := io.ReadAll(io.LimitReader(req.Body, bodyLimit+1))
+	if err != nil || len(body) > bodyLimit || req.ContentLength != int64(len(body)) {
+		return nil, false
+	}
+	// A general comment with a text, and not a word more: no comment that it
+	// answers, no line and no mark.
+	var said newComment
+	if json.Unmarshal(body, &said, json.RejectUnknownMembers(true)) != nil || said.Content.Raw == "" {
+		return nil, false
+	}
+	checked = req.Clone(req.Context())
+	checked.Body = io.NopCloser(bytes.NewReader(body))
+	return checked, true
+}
+
+// newComment is the body of the request for a general comment.
+type newComment struct {
+	Content struct {
+		Raw string `json:"raw"`
+	} `json:"content"`
 }
 
 // Send does one step on the pull request of the pin, with one request. The
@@ -106,11 +143,7 @@ func (p *Publisher) Send(ctx context.Context, pin forge.Pin, step forge.Step) (f
 
 // comment makes a general comment with that text. A summary is one too.
 func (p *Publisher) comment(ctx context.Context, change, text string) (forge.Receipt, error) {
-	var asked struct {
-		Content struct {
-			Raw string `json:"raw"`
-		} `json:"content"`
-	}
+	var asked newComment
 	asked.Content.Raw = text
 	body, err := json.Marshal(asked)
 	if err != nil {
@@ -136,6 +169,10 @@ func (p *Publisher) approve(ctx context.Context, change string) (forge.Receipt, 
 	refused, err := p.post(ctx, "pullrequests/"+change+"/approve", nil, http.StatusOK, []int{http.StatusUnauthorized, http.StatusNotFound}, &given)
 	if err != nil || refused {
 		return refusal(refused), err
+	}
+	// What says that it is something else is not a participant.
+	if given.Type != nil && *given.Type != "participant" {
+		return forge.Receipt{}, &Error{Kind: Malformed}
 	}
 	if verdict, ok := verdictOf(&[]participant{given}, p.actor); !ok || verdict != forge.VerdictApproved {
 		return forge.Receipt{}, &Error{Kind: Malformed}

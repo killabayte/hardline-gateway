@@ -187,24 +187,26 @@ func TestWhatAnAnswerToAWriteEstablishes(t *testing.T) {
 		"a redirect to where the comments are": {reply{status: 307, header: map[string]string{"Location": "https://api.bitbucket.org" + commentsPath}}, unknown, bitbucket.Redirected},
 	}
 	approvals := map[string]row{
-		"the approval":                 {approval(actor, true, `"approved"`), took, 0},
-		"another status of success":    {reply{status: 201, media: "application/json", body: participantJSON(actor, "REVIEWER", true, `"approved"`)}, unknown, bitbucket.Status},
-		"no content":                   {reply{status: 204}, unknown, bitbucket.Status},
-		"of another account":           {approval(other, true, `"approved"`), unknown, bitbucket.Malformed},
-		"of nobody":                    {ok(`{"type": "participant", "approved": true, "state": "approved"}`), unknown, bitbucket.Malformed},
-		"not approved":                 {approval(actor, false, "null"), unknown, bitbucket.Malformed},
-		"changes requested":            {approval(actor, false, `"changes_requested"`), unknown, bitbucket.Malformed},
-		"approved, by one word of two": {approval(actor, true, "null"), unknown, bitbucket.Malformed},
-		"approved, by the other":       {approval(actor, false, `"approved"`), unknown, bitbucket.Malformed},
-		"approved, and no state":       {ok(`{"user": {"uuid": "` + actor + `"}, "approved": true}`), unknown, bitbucket.Malformed},
-		"a state, and not approved":    {ok(`{"user": {"uuid": "` + actor + `"}, "state": "approved"}`), unknown, bitbucket.Malformed},
-		"no answer in JSON":            {plain(participantJSON(actor, "REVIEWER", true, `"approved"`)), unknown, bitbucket.Malformed},
-		"an empty answer":              {ok(""), unknown, bitbucket.Malformed},
-		"an answer that is cut off":    {cutOff(200), unknown, bitbucket.Connection},
-		"a connection that ends":       {hangUp, unknown, bitbucket.Connection},
-		"the token is not accepted":    {status(401), refused, 0},
-		"no access":                    {status(403), unknown, bitbucket.Forbidden},
-		"no such pull request":         {status(404), refused, 0},
+		"the approval":                    {approval(actor, true, `"approved"`), took, 0},
+		"another status of success":       {reply{status: 201, media: "application/json", body: participantJSON(actor, "REVIEWER", true, `"approved"`)}, unknown, bitbucket.Status},
+		"no content":                      {reply{status: 204}, unknown, bitbucket.Status},
+		"of another account":              {approval(other, true, `"approved"`), unknown, bitbucket.Malformed},
+		"of nobody":                       {ok(`{"type": "participant", "approved": true, "state": "approved"}`), unknown, bitbucket.Malformed},
+		"something else than an approval": {ok(strings.Replace(participantJSON(actor, "REVIEWER", true, `"approved"`), `"participant"`, `"error"`, 1)), unknown, bitbucket.Malformed},
+		"the approval, without its type":  {ok(`{"user": {"uuid": "` + actor + `"}, "approved": true, "state": "approved"}`), took, 0},
+		"not approved":                    {approval(actor, false, "null"), unknown, bitbucket.Malformed},
+		"changes requested":               {approval(actor, false, `"changes_requested"`), unknown, bitbucket.Malformed},
+		"approved, by one word of two":    {approval(actor, true, "null"), unknown, bitbucket.Malformed},
+		"approved, by the other":          {approval(actor, false, `"approved"`), unknown, bitbucket.Malformed},
+		"approved, and no state":          {ok(`{"user": {"uuid": "` + actor + `"}, "approved": true}`), unknown, bitbucket.Malformed},
+		"a state, and not approved":       {ok(`{"user": {"uuid": "` + actor + `"}, "state": "approved"}`), unknown, bitbucket.Malformed},
+		"no answer in JSON":               {plain(participantJSON(actor, "REVIEWER", true, `"approved"`)), unknown, bitbucket.Malformed},
+		"an empty answer":                 {ok(""), unknown, bitbucket.Malformed},
+		"an answer that is cut off":       {cutOff(200), unknown, bitbucket.Connection},
+		"a connection that ends":          {hangUp, unknown, bitbucket.Connection},
+		"the token is not accepted":       {status(401), refused, 0},
+		"no access":                       {status(403), unknown, bitbucket.Forbidden},
+		"no such pull request":            {status(404), refused, 0},
 	}
 	for code, kind := range map[int]bitbucket.Kind{
 		301: bitbucket.Redirected, 302: bitbucket.Redirected, 304: bitbucket.Redirected, 308: bitbucket.Redirected,
@@ -406,7 +408,7 @@ func TestGuardOfAWrite(t *testing.T) {
 	}
 	approve := func(change func(*http.Request)) *http.Request { return request("POST", byUUID+"/approve", "", change) }
 	for _, req := range []*http.Request{comment(nil), approve(nil)} {
-		if !bitbucket.PermittedWrite(req, bound) {
+		if checked := req.Clone(context.Background()); !bitbucket.PermittedWrite(checked, bound) {
 			t.Errorf("POST %s is refused", req.URL)
 		}
 		if bitbucket.PermittedFor(req, bound) || bitbucket.Permitted(req) {
@@ -465,12 +467,31 @@ func TestGuardOfAWrite(t *testing.T) {
 		"a comment of another type":    comment(func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }),
 		"a body that can be had again": comment(func(r *http.Request) { r.GetBody = func() (io.ReadCloser, error) { return nil, nil } }),
 		"a key for a second time":      approve(func(r *http.Request) { r.Header.Set("Idempotency-Key", "x") }),
+		"a key that is not there":      approve(func(r *http.Request) { r.Header["Idempotency-Key"] = nil }),
 		"the other key, and empty":     approve(func(r *http.Request) { r.Header["X-Idempotency-Key"] = []string{} }),
+		"the other key, not there":     comment(func(r *http.Request) { r.Header["X-Idempotency-Key"] = nil }),
+		"another method in the header": approve(func(r *http.Request) { r.Header.Set("X-HTTP-Method-Override", "DELETE") }),
 	}
+	// The body of a comment has a text and nothing else.
+	for name, body := range map[string]string{
+		"an answer to a comment":       `{"content":{"raw":"x"},"parent":{"id":1}}`,
+		"a comment on a line":          `{"content":{"raw":"x"},"inline":{"path":"a","to":1}}`,
+		"a pending comment":            `{"content":{"raw":"x"},"pending":true}`,
+		"a comment with another form":  `{"content":{"raw":"x","html":"<p>y</p>"}}`,
+		"a comment with an empty text": `{"content":{"raw":""}}`,
+		"a comment with no text":       `{"content":{}}`,
+		"a comment with null for one":  `{"content":{"raw":null}}`,
+		"a comment with two texts":     `{"content":{"raw":"x","raw":"y"}}`,
+		"a comment and more":           `{"content":{"raw":"x"}} {}`,
+		"a list of comments":           `[{"content":{"raw":"x"}}]`,
+		"a comment in another case":    `{"Content":{"raw":"x"}}`,
+		"no JSON":                      `x`,
+		"a comment that is too long":   `{"content":{"raw":"` + strings.Repeat("x", bitbucket.BodyLimit+1-len(`{"content":{"raw":""}}`)) + `"}}`,
+	} {
+		refused[name] = request("POST", byUUID+"/comments", body, nil)
+	}
+	refused["a body that is longer than it says"] = comment(func(r *http.Request) { r.ContentLength-- })
 	for name, req := range refused {
-		if bitbucket.PermittedWrite(req, bound) {
-			t.Errorf("%s: %s %s is permitted", name, req.Method, req.URL)
-		}
 		req.Header.Set("Authorization", "Bearer "+marker)
 		if resp, err := bitbucket.WriteTransport(p).RoundTrip(req); err == nil {
 			resp.Body.Close()

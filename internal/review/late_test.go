@@ -99,19 +99,32 @@ func TestAForgeThatShowsACommentLate(t *testing.T) {
 			}
 			return nil
 		}, 2, 3 * time.Second, journal.StopDiscussion, []journal.Subject{journal.Comments}, nil},
-		"after a first look that took too long": {func(ctx context.Context, _ *place, n int, set *forge.ThreadSet) error {
+		"after a first look that left no time for a second": {func(ctx context.Context, _ *place, n int, set *forge.ThreadSet) error {
 			if n == 1 {
 				without(set, "the summary")
-				return takes(ctx, 3*time.Second)
+				return takes(ctx, 2500*time.Millisecond)
 			}
 			return nil
 		}, 1, 3 * time.Second, journal.StopDiscussion, []journal.Subject{journal.Comments}, nil},
-		"after a first look that took long": {func(ctx context.Context, _ *place, n int, _ *forge.ThreadSet) error {
+		// The first look has no more time than all of them together.
+		"at once, by a forge that takes its time": {func(ctx context.Context, _ *place, n int, _ *forge.ThreadSet) error {
+			if n == 1 {
+				return takes(ctx, 2900*time.Millisecond)
+			}
+			return nil
+		}, 1, 2900 * time.Millisecond, journal.StopCompleted, nil, nil},
+		"at once, and too late": {func(ctx context.Context, _ *place, n int, _ *forge.ThreadSet) error {
 			if n == 1 {
 				return takes(ctx, 10*time.Second)
 			}
 			return nil
-		}, 1, 10 * time.Second, journal.StopCompleted, nil, nil},
+		}, 1, 3 * time.Second, journal.StopUnreadable, nil, nil},
+		"at once, by an answer that came although the time was over": {func(_ context.Context, _ *place, n int, _ *forge.ThreadSet) error {
+			if n == 1 {
+				time.Sleep(10 * time.Second)
+			}
+			return nil
+		}, 1, 10 * time.Second, journal.StopUnreadable, nil, nil},
 
 		// Whatever else is wrong is not waited for.
 		"and somebody said something": {func(_ context.Context, _ *place, n int, set *forge.ThreadSet) error {
@@ -237,6 +250,7 @@ func TestACommentThatIsShownLateInTheLastLook(t *testing.T) {
 		"at the third":        {2, 3, nil, journal.VerifiedSame, nil},
 		"never":               {9, 3, nil, journal.VerifiedChanged, []journal.Subject{journal.Comments}},
 		"beside an uncertain": {1, 2, errStop, journal.VerifiedNot, nil},
+		"too late":            {-1, 1, nil, journal.VerifiedNot, nil},
 	} {
 		t.Run(name, inABubble(func(t *testing.T) {
 			p := newPlace(t)
@@ -248,7 +262,12 @@ func TestACommentThatIsShownLateInTheLastLook(t *testing.T) {
 				return true, usual, nil
 			}
 			looks := 0
-			p.late = func(_ context.Context, set *forge.ThreadSet) error {
+			p.late = func(ctx context.Context, set *forge.ThreadSet) error {
+				if tc.hidden < 0 {
+					looks++
+					<-ctx.Done()
+					return ctx.Err()
+				}
 				if looks++; looks <= tc.hidden {
 					set.Threads = slices.DeleteFunc(set.Threads, func(thread forge.Thread) bool { return strings.HasPrefix(thread.Comments[0].Body, "one\n") })
 				}
