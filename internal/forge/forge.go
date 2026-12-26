@@ -62,10 +62,23 @@ type Meta struct {
 	Author      Account
 }
 
+// Verdict is what one account has said of a change: nothing, that it
+// approves, or that it asks for changes.
+type Verdict string
+
+const (
+	VerdictNone             Verdict = "none"
+	VerdictApproved         Verdict = "approved"
+	VerdictChangesRequested Verdict = "changes_requested"
+)
+
 // State is what the provider says of a change now.
 type State struct {
 	Pin  Pin
 	Meta Meta
+	// Verdict is that of the account that the change was inspected for. What
+	// other accounts have said stays in the adapter.
+	Verdict Verdict
 }
 
 // Status is what happened to one file.

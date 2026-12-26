@@ -103,6 +103,10 @@ type Review struct {
 	DescriptionCut bool
 	Author         forge.Account
 	AuthorCut      bool
+	// Actor is the identity of the account that the review is made as, and
+	// Verdict what that account had said of the change when it was captured.
+	Actor   string
+	Verdict forge.Verdict
 	// Files has every changed file, in the order of the provider.
 	Files []*File
 
@@ -122,6 +126,31 @@ type Review struct {
 
 	mu       sync.Mutex
 	talkRead []bool
+}
+
+// Authorship says whether the account that a review is made as wrote the
+// change.
+type Authorship int
+
+const (
+	// AuthorUnknown: the provider did not say who wrote the change, by an
+	// identity. It may be anybody.
+	AuthorUnknown Authorship = iota
+	AuthorOther
+	AuthorSelf
+)
+
+// Authorship compares the identities. A name says nothing: anybody can show
+// any name.
+func (r *Review) Authorship() Authorship {
+	switch {
+	case r.Author.ID == "" || r.Actor == "":
+		return AuthorUnknown
+	case r.Author.ID == r.Actor:
+		return AuthorSelf
+	default:
+		return AuthorOther
+	}
 }
 
 // Discussion says what was captured of the discussion and how much of that

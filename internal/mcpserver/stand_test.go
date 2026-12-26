@@ -60,6 +60,8 @@ type stand struct {
 	title       string
 	description string
 	author      string
+	authorID    string // the member uuid of the author, with its comma, or nothing
+	verdicts    string // the list of the participants
 	files       []added
 	comments    string         // the whole answer to the request for the comments
 	status      map[string]int // a path to the status that it is answered with
@@ -122,7 +124,7 @@ func (s *stand) serve(w http.ResponseWriter, r *http.Request) {
 		answer = `{"type": "user", "uuid": "` + s.viewer + `", "display_name": ` + quote(hostile) + `}`
 	case byName + "pullrequests/7":
 		answer = `{"type": "pullrequest", "id": 7, "state": "OPEN", "title": ` + quote(s.title) + `, "summary": {"raw": ` + quote(s.description) + `},
-			"author": {"uuid": "` + stranger + `", "display_name": ` + quote(s.author) + `},
+			"author": {` + s.authorID + `"display_name": ` + quote(s.author) + `}, "participants": ` + s.verdicts + `,
 			"source": ` + side("feature/one", source) + `, "destination": ` + side("main", target) + `}`
 	case byName + "commit/" + source[:12]:
 		answer = commit(source)
@@ -153,6 +155,11 @@ func (s *stand) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", media)
 	io.WriteString(w, answer)
+}
+
+// verdict is one participant of the pull request with what it has said.
+func verdict(account string, approved bool, state string) string {
+	return `{"type": "participant", "user": {"uuid": "` + account + `", "display_name": ` + quote(hostile) + `}, "role": "REVIEWER", "approved": ` + strconv.FormatBool(approved) + `, "state": ` + state + `}`
 }
 
 // patchOf is the part of the diff for a new file, as the forge writes it.
@@ -509,6 +516,7 @@ func (s *stand) usualAnswers() {
 		s.viewer, s.title, s.description, s.author, s.status = actor, "A title", "A description", "An Author", map[string]int{}
 		s.files = []added{{path: "one.txt", lines: []string{"first", "second"}}}
 		s.comments = page()
+		s.authorID, s.verdicts = `"uuid": "`+stranger+`", `, `[]`
 	})
 }
 

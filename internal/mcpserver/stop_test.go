@@ -79,7 +79,7 @@ func (h *held) Viewer(context.Context) (string, error) {
 
 func (h *held) Reader(forge.Repo) (review.Source, error) { return h, nil }
 
-func (h *held) Inspect(_ context.Context, change forge.ChangeRef) (forge.State, error) {
+func (h *held) Inspect(_ context.Context, change forge.ChangeRef, _ string) (forge.State, error) {
 	h.hold("the change", h.inspect.Add(1))
 	return forge.State{Pin: forge.Pin{
 		Repo: change.Repo, Change: change.Change,

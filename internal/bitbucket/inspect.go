@@ -2,6 +2,8 @@ package bitbucket
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"net/url"
 	"regexp"
@@ -25,15 +27,17 @@ var (
 // or more than ten digits. It asks nobody.
 func ValidChange(change string) bool { return changeID.MatchString(change) }
 
-// Inspect reads what a pull request is now and returns its pin.
+// Inspect reads what a pull request is now and returns its pin, what it says
+// of itself, and the verdict that the account with the identity actor has
+// given on it.
 //
 // A pull request names its two revisions by twelve characters. The pin
 // holds full identities, and each is tied to the pull request twice: the
 // forge resolves the abbreviation to a commit of the bound repository, and
 // the branch that the pull request names on that side ends at that commit.
 // Where the two disagree, the revision is not resolved.
-func (c *Client) Inspect(ctx context.Context, change forge.ChangeRef) (forge.State, error) {
-	if c.repo == nil || *c.repo != change.Repo {
+func (c *Client) Inspect(ctx context.Context, change forge.ChangeRef, actor string) (forge.State, error) {
+	if c.repo == nil || *c.repo != change.Repo || !identity.MatchString(actor) {
 		return forge.State{}, unsendable()
 	}
 	if !changeID.MatchString(change.Change) {
@@ -52,7 +56,8 @@ func (c *Client) Inspect(ctx context.Context, change forge.ChangeRef) (forge.Sta
 		Summary     *struct {
 			Raw *string `json:"raw"`
 		} `json:"summary"`
-		Author *account `json:"author"`
+		Author       *account       `json:"author"`
+		Participants *[]participant `json:"participants"`
 	}
 	if err := c.get(ctx, byName(*c.repo)+"pullrequests/"+change.Change, "", &pr); err != nil {
 		return forge.State{}, refused(err)
@@ -83,6 +88,10 @@ func (c *Client) Inspect(ctx context.Context, change forge.ChangeRef) (forge.Sta
 		meta.Description = *pr.Summary.Raw
 	case pr.Description != nil:
 		meta.Description = *pr.Description
+	}
+	verdict, ok := verdictOf(pr.Participants, strings.ToLower(actor))
+	if !ok {
+		return forge.State{}, &forge.Refusal{Reason: forge.Malformed}
 	}
 	// The destination says which repository the name leads to.
 	if pr.Destination == nil || pr.Source == nil {
@@ -129,7 +138,7 @@ func (c *Client) Inspect(ctx context.Context, change forge.ChangeRef) (forge.Sta
 		return forge.State{}, &forge.Refusal{Reason: forge.Unresolved}
 	}
 
-	return forge.State{Meta: meta, Pin: forge.Pin{
+	return forge.State{Meta: meta, Verdict: verdict, Pin: forge.Pin{
 		Repo:         *c.repo,
 		Change:       change.Change,
 		Source:       source,
@@ -163,6 +172,60 @@ func (a *account) known() (of forge.Account, ok bool) {
 		of.Name = *a.DisplayName
 	}
 	return of, true
+}
+
+// participant is one account that has to do with a pull request, with what
+// it has said of it.
+type participant struct {
+	User     *account `json:"user"`
+	Approved *bool    `json:"approved"`
+	// State is a text or null, and it has to be there: null says that the
+	// account has given no verdict, and a member that is missing says
+	// nothing.
+	State jsontext.Value `json:"state"`
+}
+
+// verdictOf returns the verdict of the account with the identity actor,
+// which is in lower case. ok is false when the list does not show one
+// beyond doubt: a list that is missing, an entry without an identity or with
+// one that another entry has, and an entry whose two members about the
+// verdict are missing, unknown or contradict each other. Every entry has to
+// be sound, also that of another account.
+//
+// An account that a sound list does not name has given no verdict.
+func verdictOf(participants *[]participant, actor string) (verdict forge.Verdict, ok bool) {
+	if participants == nil {
+		return "", false
+	}
+	verdict = forge.VerdictNone
+	seen := map[string]bool{}
+	for _, p := range *participants {
+		of, sound := p.User.known()
+		if !sound || of.ID == "" || seen[of.ID] || p.Approved == nil {
+			return "", false
+		}
+		seen[of.ID] = true
+		// The state stays empty where it is null.
+		var state string
+		if kind := p.State.Kind(); kind != 'n' && kind != '"' || json.Unmarshal(p.State, &state) != nil || kind == '"' && state == "" {
+			return "", false
+		}
+		var given forge.Verdict
+		switch {
+		case state == "" && !*p.Approved:
+			given = forge.VerdictNone
+		case state == "approved" && *p.Approved:
+			given = forge.VerdictApproved
+		case state == "changes_requested" && !*p.Approved:
+			given = forge.VerdictChangesRequested
+		default:
+			return "", false
+		}
+		if of.ID == actor {
+			verdict = given
+		}
+	}
+	return verdict, true
 }
 
 // side is one end of a pull request.

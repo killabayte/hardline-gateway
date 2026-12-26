@@ -244,6 +244,8 @@ func (s *Store) build(ctx context.Context, captured Captured) (*Review, error) {
 	r.Author.ID = b.keep(captured.Meta.Author.ID)
 	r.Author.Name, r.AuthorCut = b.short(captured.Meta.Author.Name, s.limits.Name)
 
+	r.Actor, r.Verdict = b.keep(captured.Actor), captured.Verdict
+
 	for _, change := range captured.Comparison.Files {
 		f := &File{Status: change.Status, OldPath: b.keep(change.OldPath), NewPath: b.keep(change.NewPath), Added: change.Added, Removed: change.Removed, Gaps: append([]forge.Gap(nil), change.Gaps...)}
 		if f.ID, err = b.handle(kindFile); err != nil {

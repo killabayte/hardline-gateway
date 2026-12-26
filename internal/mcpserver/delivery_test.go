@@ -36,7 +36,7 @@ func (s still) Compare(context.Context, forge.Pin) (forge.Comparison, error) {
 	return forge.Comparison{Files: s.files}, nil
 }
 
-func (s still) Inspect(_ context.Context, change forge.ChangeRef) (forge.State, error) {
+func (s still) Inspect(_ context.Context, change forge.ChangeRef, _ string) (forge.State, error) {
 	return forge.State{Pin: forge.Pin{
 		Repo: change.Repo, Change: change.Change,
 		Source: strings.Repeat("a", 40), Destination: strings.Repeat("b", 40),

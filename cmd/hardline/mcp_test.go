@@ -40,7 +40,7 @@ func change(w http.ResponseWriter, r *http.Request) {
 	case "/2.0/user":
 		answer = `{"type": "user", "uuid": "` + account + `", "display_name": "` + remoteText + `"}`
 	case byName + "pullrequests/7":
-		answer = `{"type": "pullrequest", "id": 7, "state": "OPEN", "title": "A title", "summary": {"raw": "A description"},
+		answer = `{"type": "pullrequest", "id": 7, "state": "OPEN", "title": "A title", "summary": {"raw": "A description"}, "participants": [],
 			"source": {"branch": {"name": "feature/one"}, "commit": {"hash": "` + source[:12] + `"}, ` + inRepo + `},
 			"destination": {"branch": {"name": "main"}, "commit": {"hash": "` + target[:12] + `"}, ` + inRepo + `}}`
 	case byName + "commit/" + source[:12]:

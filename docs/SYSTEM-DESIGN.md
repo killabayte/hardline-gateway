@@ -1,6 +1,6 @@
 # System design
 
-**Status** · Settled design of the first release. No code exists yet. The [roadmap](ROADMAP.md) lists the work, [ADR 0002](adr/0002-personal-review-gateway.md) gives the reasons.
+**Status** · Settled design of the first release, built issue by issue. [What is implemented now](#what-is-implemented-now) says how far it is. The [roadmap](ROADMAP.md) lists the work, [ADR 0002](adr/0002-personal-review-gateway.md) gives the reasons.
 
 Hardline is one local program. An agent talks to it over MCP. It talks to the forge as the owner. It makes no model calls.
 
@@ -126,7 +126,8 @@ The table and the list above are the contract of the release. Three of the tools
 | Part of the contract | Now | Supplied by |
 | --- | --- | --- |
 | `open_review`: review handle, repository alias, name and bound identity, change, the two full revisions, the two branch names, the comparison semantics, title, description and author as data, the identity of the bound account, the file inventory, coverage | Yes | |
-| `open_review`: capabilities, mode, the actor's current verdict, participants | No | Issue #6 |
+| `open_review`: the mode and the configured grants of the repository, the actor's current verdict, whether the change is the actor's own | Yes | |
+| `open_review`: the participants of the pull request | Not handed out | |
 | `read_patch`: the patch of one file, page by page | Yes | |
 | `read_patch`: anchor IDs | No | Issue #11 |
 | `list_threads`: the comments thread after thread, with a handle for each comment, the handle of its thread and of the comment that it answers, the resolution of the thread | Yes | |
@@ -211,7 +212,7 @@ The first release handles a proposed change whose source and destination are the
 
 ### Capture on Bitbucket Cloud
 
-A capture is four steps: the pull request is inspected, its comparison is read, its discussion is read, and the pull request is inspected again. It stands only when both inspections give the same pin. The title, the description and the author are those of the second inspection. A second inspection that fails keeps its own reason, so a pull request that was merged meanwhile is reported as not open and not as moved. A capture that failed or moved gives nothing, also when its comparison was read whole.
+A capture is four steps: the pull request is inspected, its comparison is read, its discussion is read, and the pull request is inspected again. It stands only when both inspections give the same pin. The title, the description, the author and the verdict of the bound account are those of the second inspection. A second inspection that fails keeps its own reason, so a pull request that was merged meanwhile is reported as not open and not as moved. A capture that failed or moved gives nothing, also when its comparison was read whole.
 
 **The pin.** A pull request names its two commits by abbreviations. Each becomes a full identity in two independent ways, and both have to agree.
 
@@ -219,6 +220,8 @@ A capture is four steps: the pull request is inspected, its comparison is read, 
 2. One request lists the two branches that the pull request names. The answer has to hold each of them exactly once, of the bound repository, and each has to end at the commit from the first step. The page has to be the first and the only one by all that it says of itself: no page before or after it, and no more branches in all than it holds.
 
 That the forge found one commit for an abbreviation is its word alone. The branch is the second witness. Both are read anew on each inspection. The pin holds the two full identities, the two branch names exactly as given, and the comparison semantics. A branch name is data: it appears in one request, as an escaped literal inside one encoded parameter, and never in a path. The effective base is not recorded in this release, and reading the comparison of a pin again is not claimed to select the same merge base.
+
+**The author and the verdict.** Two facts decide later whether the owner may publish on a change, and neither is guessed. The change is the owner's own when the UUID of its author is that of the bound account. Where the answer gives no author, or one without a UUID, authorship is unknown: `own_change` is null, and the change can be read. A name proves nothing. The verdict of the bound account is read from the `participants` of the pull request. The list has to be there. Every entry of it needs a UUID that no other entry has, `approved`, and `state`, and the two have to agree: `null` with `false`, `approved` with `true`, `changes_requested` with `false`. Anything else refuses the capture as malformed. An account that a sound list does not name has given no verdict. The verdicts and identities of other accounts are not kept and not handed out.
 
 **The comparison.** The list of changed files and the raw diff are asked for by the two full revisions, the source first, with `topic=true`. The list is the measure. One page of it is read, and a list with a further page is refused, whatever the link to that page says. The diff is read by its own counts and never by the look of a line: inside a hunk exactly the lines that its header counts are taken, so the content of a file cannot end a hunk or begin a section. Each section is tied to a listed file by the whole of its first line, which is built from the listed paths. No line is split to find a name in it.
 

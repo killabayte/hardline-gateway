@@ -13,6 +13,7 @@ import (
 var (
 	repo   = forge.Repo{Name: "workspace/repo", ID: "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}"}
 	change = forge.ChangeRef{Repo: repo, Change: "7"}
+	viewer = "{11111111-2222-3333-4444-555555555555}"
 	pin    = forge.Pin{
 		Repo: repo, Change: "7",
 		Source: "1111111111111111111111111111111111111111", Destination: "2222222222222222222222222222222222222222",
@@ -36,6 +37,7 @@ type source struct {
 
 	calls     []string
 	changes   []forge.ChangeRef // of the inspections and of the discussion
+	actors    []string          // of the inspections
 	inspected int
 	compared  []forge.Pin
 }
@@ -48,8 +50,9 @@ func (s *source) call(name string) int {
 	return len(s.calls)
 }
 
-func (s *source) Inspect(_ context.Context, change forge.ChangeRef) (forge.State, error) {
+func (s *source) Inspect(_ context.Context, change forge.ChangeRef, actor string) (forge.State, error) {
 	s.call("inspect")
+	s.actors = append(s.actors, actor)
 	s.changes = append(s.changes, change)
 	n := s.inspected
 	s.inspected++
@@ -87,7 +90,7 @@ func refusal(t *testing.T, err error) *forge.Refusal {
 }
 
 func nothing(c review.Captured) bool {
-	return c.Pin == (forge.Pin{}) && c.Meta == (forge.Meta{}) && c.Comparison.Files == nil && c.Discussion.Threads == nil && c.Discussion.Gaps == nil
+	return c.Pin == (forge.Pin{}) && c.Actor == "" && c.Verdict == "" && c.Meta == (forge.Meta{}) && c.Comparison.Files == nil && c.Discussion.Threads == nil && c.Discussion.Gaps == nil
 }
 
 // The change is inspected, its difference and its discussion are read, and it
@@ -99,7 +102,7 @@ func TestCapture(t *testing.T) {
 		for kind, discussion := range map[string]forge.ThreadSet{"no discussion": {}, "a discussion": talk, "a part of a discussion": part} {
 			t.Run(name+", "+kind, func(t *testing.T) {
 				s := &source{states: []forge.State{{Pin: pin}, {Pin: pin}}, comparison: comparison, discussion: discussion}
-				captured, err := review.Capture(context.Background(), s, change)
+				captured, err := review.Capture(context.Background(), s, change, viewer)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -108,6 +111,9 @@ func TestCapture(t *testing.T) {
 				}
 				if len(captured.Discussion.Threads) != len(discussion.Threads) || captured.Discussion.Complete() != discussion.Complete() {
 					t.Errorf("the discussion is %+v, want %+v", captured.Discussion, discussion)
+				}
+				if captured.Actor != viewer || !slices.Equal(s.actors, []string{viewer, viewer}) {
+					t.Errorf("captured for %q, inspected for %v", captured.Actor, s.actors)
 				}
 				if !slices.Equal(s.calls, []string{"inspect", "compare", "threads", "inspect"}) {
 					t.Errorf("the calls were %v", s.calls)
@@ -128,10 +134,10 @@ func TestCapture(t *testing.T) {
 func TestCaptureTakesTheWordsOfTheSecondInspection(t *testing.T) {
 	first := forge.Meta{Title: "before", Description: "as it was", Author: forge.Account{ID: "{1}", Name: "one"}}
 	second := forge.Meta{Title: "after", Description: "as it is", Author: forge.Account{ID: "{2}", Name: "two"}}
-	s := &source{states: []forge.State{{Pin: pin, Meta: first}, {Pin: pin, Meta: second}}, comparison: whole}
-	captured, err := review.Capture(context.Background(), s, change)
-	if err != nil || captured.Meta != second || captured.Pin != pin {
-		t.Errorf("Capture = %+v, %v; want the words of the second inspection", captured, err)
+	s := &source{states: []forge.State{{Pin: pin, Meta: first, Verdict: forge.VerdictNone}, {Pin: pin, Meta: second, Verdict: forge.VerdictApproved}}, comparison: whole}
+	captured, err := review.Capture(context.Background(), s, change, viewer)
+	if err != nil || captured.Meta != second || captured.Verdict != forge.VerdictApproved || captured.Pin != pin {
+		t.Errorf("Capture = %+v, %v; want the words and the verdict of the second inspection", captured, err)
 	}
 }
 
@@ -153,7 +159,7 @@ func TestCaptureRefusesAChangeThatMoved(t *testing.T) {
 	} {
 		for kind, comparison := range map[string]forge.Comparison{"whole": whole, "with gaps": holed} {
 			s := &source{states: []forge.State{{Pin: pin}, after}, comparison: comparison}
-			captured, err := review.Capture(context.Background(), s, change)
+			captured, err := review.Capture(context.Background(), s, change, viewer)
 			if r := refusal(t, err); r.Reason != forge.Moved || r.Cause != nil || !nothing(captured) {
 				t.Errorf("%s, %s: Capture = %+v, %v", name, kind, captured, err)
 			}
@@ -184,7 +190,7 @@ func TestCaptureKeepsTheReasonOfAFailure(t *testing.T) {
 		"the second inspection, after gaps":              {&source{states: []forge.State{{Pin: pin}, {}}, inspectErr: []error{nil, gone}, comparison: holed}, gone, 4},
 		"the second inspection, of a change that moved":  {&source{states: []forge.State{{Pin: pin}, with(func(p *forge.Pin) { p.Source = "3333333333333333333333333333333333333333" })}, inspectErr: []error{nil, closed}, comparison: whole}, closed, 4},
 	} {
-		captured, err := review.Capture(context.Background(), tc.source, change)
+		captured, err := review.Capture(context.Background(), tc.source, change, viewer)
 		if err != tc.want || !nothing(captured) || len(tc.source.calls) != tc.calls {
 			t.Errorf("%s: Capture = %+v, %v after %v; want %v after %d calls", name, captured, err, tc.source.calls, tc.want, tc.calls)
 		}
@@ -196,7 +202,7 @@ func TestCaptureOfACallerThatGaveUp(t *testing.T) {
 	for during := 1; during <= 4; during++ {
 		ctx, cancel := context.WithCancel(context.Background())
 		s := &source{states: []forge.State{{Pin: pin}, {Pin: pin}}, comparison: whole, during: map[int]func(){during: cancel}}
-		captured, err := review.Capture(ctx, s, change)
+		captured, err := review.Capture(ctx, s, change, viewer)
 		r := refusal(t, err)
 		if r.Reason != forge.Unavailable || !errors.Is(err, context.Canceled) || !nothing(captured) {
 			t.Errorf("given up during call %d: Capture = %+v, %v", during, captured, err)
@@ -211,7 +217,7 @@ func TestCaptureOfACallerThatGaveUp(t *testing.T) {
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
 	s := &source{states: []forge.State{{Pin: pin}, {Pin: pin}}, comparison: whole}
-	if captured, err := review.Capture(gone, s, change); refusal(t, err).Reason != forge.Unavailable || !errors.Is(err, context.Canceled) || !nothing(captured) || len(s.calls) != 0 {
+	if captured, err := review.Capture(gone, s, change, viewer); refusal(t, err).Reason != forge.Unavailable || !errors.Is(err, context.Canceled) || !nothing(captured) || len(s.calls) != 0 {
 		t.Errorf("given up before: Capture = %+v, %v, after %v", captured, err, s.calls)
 	}
 }

@@ -163,6 +163,7 @@ func (g *gateway) open(ctx context.Context, args map[string]string) (answer, err
 	// The configuration may write an identity in upper case. The adapter
 	// takes one spelling.
 	repo := forge.Repo{Name: repository.Name(), ID: strings.ToLower(repository.ID())}
+	actor := strings.ToLower(g.options.Config.Account().ActorID())
 	candidate, err := g.store.Open(ctx, func(ctx context.Context) (review.Captured, error) {
 		account, err := g.verified(ctx)
 		if err != nil {
@@ -172,13 +173,12 @@ func (g *gateway) open(ctx context.Context, args map[string]string) (answer, err
 		if err != nil || source == nil {
 			return review.Captured{}, said(textInternal)
 		}
-		return review.Capture(ctx, source, forge.ChangeRef{Repo: repo, Change: change})
+		return review.Capture(ctx, source, forge.ChangeRef{Repo: repo, Change: change}, actor)
 	})
 	if err != nil {
 		return answer{}, err
 	}
-	actor := strings.ToLower(g.options.Config.Account().ActorID())
-	return answer{value: opened(candidate.Review, alias, actor), settle: func(handed bool) {
+	return answer{value: opened(candidate.Review, repository), settle: func(handed bool) {
 		if handed {
 			candidate.Install()
 		} else {
@@ -253,8 +253,15 @@ type openOut struct {
 	Description    string      `json:"description"`
 	DescriptionCut bool        `json:"description_cut,omitzero"`
 	Author         *accountOut `json:"author,omitzero"`
-	// ActorID is the account that the review is made as.
-	ActorID  string      `json:"actor_id"`
+	// ActorID is the account that the review is made as, ActorVerdict what
+	// it had said of the pull request when that was captured, and OwnChange
+	// whether it wrote it: null where the forge does not say who did.
+	ActorID      string `json:"actor_id"`
+	ActorVerdict string `json:"actor_verdict"`
+	OwnChange    *bool  `json:"own_change"`
+	// Mode and Allowed are what the configuration says of the repository.
+	Mode     string      `json:"mode"`
+	Allowed  []string    `json:"allowed"`
 	Files    []fileOut   `json:"files"`
 	Coverage coverageOut `json:"coverage"`
 }
@@ -400,18 +407,39 @@ func coverageOf(c review.Coverage) coverageOut {
 	return coverageOut{Files: c.Files, FilesWithGaps: c.WithGaps, PatchesDelivered: c.PatchesDelivered, UnreadFiles: c.Unread, Discussion: d, Complete: c.Complete}
 }
 
-func opened(r *review.Review, alias, actor string) openOut {
+func opened(r *review.Review, repository config.Repository) openOut {
 	out := openOut{
-		ReviewID: r.ID, Repo: alias, Repository: r.Pin.Repo.Name, RepositoryID: r.Pin.Repo.ID, Change: r.Pin.Change,
+		ReviewID: r.ID, Repo: repository.Alias(), Repository: r.Pin.Repo.Name, RepositoryID: r.Pin.Repo.ID, Change: r.Pin.Change,
 		Revisions: revisions{Source: r.Pin.Source, Destination: r.Pin.Destination, SourceBranch: r.Pin.SourceBranch, TargetBranch: r.Pin.TargetBranch, Comparison: string(r.Pin.Semantics), Base: r.Pin.Base},
 		Title:     r.Title, TitleCut: r.TitleCut, Description: r.Description, DescriptionCut: r.DescriptionCut,
-		Author: accountOf(r.Author, r.AuthorCut), ActorID: actor,
+		Author: accountOf(r.Author, r.AuthorCut), ActorID: r.Actor, ActorVerdict: string(r.Verdict), OwnChange: ownChange(r.Authorship()),
+		Mode: string(repository.Mode()), Allowed: grantsOf(repository),
 		Files: []fileOut{}, Coverage: coverageOf(r.Coverage()),
 	}
 	for _, f := range r.Files {
 		out.Files = append(out.Files, fileOut{FileID: f.ID, Status: string(f.Status), OldPath: f.OldPath, NewPath: f.NewPath, Added: f.Added, Removed: f.Removed, Gaps: gapsOf(f.Gaps), Pages: f.Pages()})
 	}
 	return out
+}
+
+func ownChange(by review.Authorship) *bool {
+	if by == review.AuthorUnknown {
+		return nil
+	}
+	own := by == review.AuthorSelf
+	return &own
+}
+
+// grantsOf returns the actions that the configuration grants for the
+// repository, in the fixed order of their names in the configuration.
+func grantsOf(repository config.Repository) []string {
+	grants := []string{}
+	for _, action := range config.Actions() {
+		if repository.Permits(action) == nil {
+			grants = append(grants, string(action))
+		}
+	}
+	return grants
 }
 
 func patchOf(read review.PatchRead) patchOut {

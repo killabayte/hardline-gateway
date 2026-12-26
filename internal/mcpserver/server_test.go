@@ -1206,3 +1206,41 @@ func TestOpenReviewThatIsGivenUp(t *testing.T) {
 		t.Error("one review more than may be was opened")
 	}
 }
+
+// What a review is made as: the account, what it has said of the pull
+// request, whether it wrote it, and what the configuration grants.
+func TestOpenReviewSaysWhoReviewsAndWhatIsGranted(t *testing.T) {
+	st := newStand(t)
+	s := start(t, st, configured(t, strings.ToUpper(actor), repoID))
+	for name, tc := range map[string]struct {
+		author, verdicts string
+		own              any
+		verdict          string
+	}{
+		"a change of somebody else":     {`"uuid": "` + stranger + `", `, `[]`, false, "none"},
+		"an own change":                 {`"uuid": "` + actor + `", `, `[]`, true, "none"},
+		"an own change, in capitals":    {`"uuid": "` + strings.ToUpper(actor) + `", `, `[]`, true, "none"},
+		"an author without an identity": {``, `[]`, nil, "none"},
+		"approved before":               {`"uuid": "` + stranger + `", `, `[` + verdict(stranger, false, `"changes_requested"`) + `, ` + verdict(actor, true, `"approved"`) + `]`, false, "approved"},
+		"changes requested before":      {`"uuid": "` + stranger + `", `, `[` + verdict(actor, false, `"changes_requested"`) + `]`, false, "changes_requested"},
+		"approved by another alone":     {`"uuid": "` + stranger + `", `, `[` + verdict(stranger, true, `"approved"`) + `]`, false, "none"},
+	} {
+		st.set(func(s *stand) { s.authorID, s.verdicts = tc.author, tc.verdicts })
+		opened := s.open()
+		if got, there := opened.value["own_change"]; !there || got != tc.own || text(t, opened.value, "actor_verdict") != tc.verdict || text(t, opened.value, "actor_id") != actor {
+			t.Errorf("%s: own_change %v, actor_verdict %v, actor_id %v", name, got, opened.value["actor_verdict"], opened.value["actor_id"])
+		}
+		if text(t, opened.value, "mode") != "dry-run" || !equalJSON(opened.value["allowed"], []string{"comment"}) {
+			t.Errorf("%s: mode %v, allowed %v", name, opened.value["mode"], opened.value["allowed"])
+		}
+		// Who else has said something is not in the result.
+		if strings.Contains(opened.text, stranger) || strings.Contains(opened.text, "participants") {
+			t.Errorf("%s: the result names another account: %s", name, opened.text)
+		}
+	}
+	// A list that shows no verdict beyond doubt opens nothing.
+	st.set(func(s *stand) { s.verdicts = `null` })
+	if got := s.call("open_review", map[string]any{"repo": "trial", "change": "7"}); !got.failed {
+		t.Errorf("without a list of participants: %s", got.text)
+	}
+}
