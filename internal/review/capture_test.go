@@ -201,5 +201,17 @@ func TestCaptureOfACallerThatGaveUp(t *testing.T) {
 		if r.Reason != forge.Unavailable || !errors.Is(err, context.Canceled) || !nothing(captured) {
 			t.Errorf("given up during call %d: Capture = %+v, %v", during, captured, err)
 		}
+		// The source answered that call all the same, as a forge may whose
+		// answer was under way. Nothing more is asked of it.
+		if len(s.calls) != during {
+			t.Errorf("given up during call %d: the source was asked %v", during, s.calls)
+		}
+	}
+	// And nothing at all of a caller that gave up before.
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := &source{states: []forge.State{{Pin: pin}, {Pin: pin}}, comparison: whole}
+	if captured, err := review.Capture(gone, s, change); refusal(t, err).Reason != forge.Unavailable || !errors.Is(err, context.Canceled) || !nothing(captured) || len(s.calls) != 0 {
+		t.Errorf("given up before: Capture = %+v, %v, after %v", captured, err, s.calls)
 	}
 }

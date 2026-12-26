@@ -1,6 +1,7 @@
 package review
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"unicode/utf8"
@@ -282,9 +283,15 @@ func (r *Review) coverage(file *File, page, talk int) Coverage {
 // A page ends after the last line feed that it has room for. A line that is
 // longer than a page is cut after the last whole character that fits, and
 // the page says that it ends within a line.
-func cutPatch(patch []byte, limit int, fits func(text string) bool) ([]Page, error) {
+//
+// A long patch is many pages, and whether an answer has room for one is
+// asked for each. The cutting stops before the next page when ctx ends.
+func cutPatch(ctx context.Context, patch []byte, limit int, fits func(text string) bool) ([]Page, error) {
 	var pages []Page
 	for len(patch) > 0 {
+		if err := gaveUp(ctx); err != nil {
+			return nil, err
+		}
 		// The most that fits: as many bytes as a page takes, less where the
 		// answer has no room for them, and no part of a character.
 		end := whole(patch, min(len(patch), limit))

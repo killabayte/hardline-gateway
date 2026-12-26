@@ -69,7 +69,7 @@ A later `auth` replaces the stored token and binds what is still unbound. It doe
 
 `doctor` checks the configuration, the token, the account and every repository, bound earlier or not. It reads only. It compares what Bitbucket says with the recorded identities, so it reports a token of another account and a name that now leads to another repository.
 
-`hardline mcp` is the command an MCP client starts. It refuses to start on a configuration that is invalid or open to other users. Today it offers three tools, and all three only read: `open_review` captures a pull request of a configured repository, `read_patch` hands out the patch of one changed file page by page, and `list_threads` hands out the discussion. The tools that draft and publish a review do not exist yet, so nothing can be written through it.
+`hardline mcp` is the command an MCP client starts. It refuses to start on a configuration that is invalid or open to other users. Today it offers three tools, and all three only read: `open_review` captures a pull request of a configured repository, `read_patch` hands out the patch of one changed file page by page, and `list_threads` hands out the discussion. The tools that draft and publish a review do not exist yet, so nothing can be written through it. It reads the configuration once, when it starts: after `auth` or `init` has changed it, start the MCP server again.
 
 ### The token
 

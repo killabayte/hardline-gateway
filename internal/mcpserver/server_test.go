@@ -742,8 +742,8 @@ func TestOpenReviewRefusesBeforeTheForge(t *testing.T) {
 		"the name at the forge":          {actor, repoID, map[string]any{"repo": repoName, "change": "7"}, "no repository is configured under this name"},
 		"the name in another case":       {actor, repoID, map[string]any{"repo": "Trial", "change": "7"}, "no repository is configured under this name"},
 		"no name":                        {actor, repoID, map[string]any{"repo": "", "change": "7"}, "no repository is configured under this name"},
-		"an account that is not bound":   {"", repoID, map[string]any{"repo": "trial", "change": "7"}, "the account of the configuration is not bound to its identity. The owner runs: hardline auth"},
-		"a repository that is not bound": {actor, "", map[string]any{"repo": "trial", "change": "7"}, "the repository is not bound to its identity. The owner runs: hardline auth"},
+		"an account that is not bound":   {"", repoID, map[string]any{"repo": "trial", "change": "7"}, "the account of the configuration is not bound to its identity. The owner runs hardline auth and starts the MCP server again"},
+		"a repository that is not bound": {actor, "", map[string]any{"repo": "trial", "change": "7"}, "the repository is not bound to its identity. The owner runs hardline auth and starts the MCP server again"},
 		"no change":                      {actor, repoID, map[string]any{"repo": "trial", "change": ""}, "the identifier of the change is not valid"},
 		"the change zero":                {actor, repoID, map[string]any{"repo": "trial", "change": "0"}, "the identifier of the change is not valid"},
 		"a leading zero":                 {actor, repoID, map[string]any{"repo": "trial", "change": "07"}, "the identifier of the change is not valid"},
@@ -998,6 +998,55 @@ func TestLimitsOfTheServer(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The largest result that a tool may make, from a build with the longest
+// version that a server takes, is within the limit as it is written, with
+// what the SDK adds to it. That holds for a version of signs that JSON
+// writes longer than they are, since the bound is on what is written.
+func TestTheLargestResultOnTheWire(t *testing.T) {
+	identity, err := json.Marshal(&mcp.Implementation{Name: "hardline", Version: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := mcpserver.MaxIdentity - len(identity)
+	for name, version := range map[string]string{
+		"plain signs":            strings.Repeat("v", room),
+		"signs that are escaped": strings.Repeat("<", room/6),
+		"control signs":          strings.Repeat("\x01", room/6),
+		"signs of several bytes": strings.Repeat("€", room/3),
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newStand(t)
+			describe := func(n int) {
+				st.set(func(s *stand) {
+					s.description, s.files = strings.Repeat("d", n), nil
+					for i := range 150 {
+						s.files = append(s.files, added{path: "f" + strconv.Itoa(i), lines: []string{"x"}})
+					}
+				})
+			}
+			s := startVersion(t, st, configured(t, actor, repoID), &counting{}, version)
+			describe(0)
+			base := s.open()
+			// A sign of the description is in the result twice.
+			fill := (mcpserver.OwnLimit - base.own) / 2
+			describe(fill)
+			full := s.open()
+			if full.own > mcpserver.OwnLimit || full.own < mcpserver.OwnLimit-1 || full.size <= mcpserver.OwnLimit || full.size > mcpserver.ResultLimit || full.size-full.own > mcpserver.ProtocolRoom {
+				t.Errorf("the largest result is %d bytes of the tool in %d on the wire", full.own, full.size)
+			}
+			t.Logf("the largest result: %d bytes of the tool, %d on the wire, of %d", full.own, full.size, mcpserver.ResultLimit)
+			describe(fill + 1)
+			if got := s.call("open_review", map[string]any{"repo": "trial", "change": "7"}); !got.failed || got.text != "the answer is larger than one answer of this release may be. Nothing was recorded as delivered" {
+				t.Errorf("one sign more: %q", got.text)
+			}
+		})
+	}
+	// A version that is longer serves nothing.
+	if _, err := mcpserver.NewWith(context.Background(), mcpserver.Options{Version: strings.Repeat("v", room+1), Config: configured(t, actor, repoID)}, &counting{}); !errors.Is(err, mcpserver.ErrIdentity) {
+		t.Errorf("a version of one sign more: %v", err)
+	}
 }
 
 // Two reviews of one change share nothing, and a review stays what it

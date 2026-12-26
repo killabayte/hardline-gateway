@@ -5,7 +5,6 @@ package review
 func Size(r *Review) int { return r.size }
 
 func Used(s *Store) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.used
+	_, content := s.Held()
+	return content
 }

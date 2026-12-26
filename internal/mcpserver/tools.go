@@ -97,8 +97,22 @@ func (t tool) schema() stdjson.RawMessage {
 	return schema
 }
 
-func (t tool) handler() mcp.ToolHandler {
-	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+// handler runs the tool for one call. The call is given up when its own
+// context ends, and when the life of the server does. The second is not
+// left to the SDK: for a server on standard input it does not end the
+// calls that are under way when the server is told to stop, and it waits
+// for them.
+func (t tool) handler(life context.Context) mcp.ToolHandler {
+	return func(called context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		// The work has a context of the life of the server, so that it has
+		// ended when that life has, and not a moment later. The end of the
+		// call is carried over to it.
+		ctx, cancel := context.WithCancel(life)
+		defer cancel()
+		defer context.AfterFunc(called, cancel)()
+		if called.Err() != nil {
+			cancel()
+		}
 		return serve(ctx, req.Params.Arguments, t.required, t.optional, t.run), nil
 	}
 }

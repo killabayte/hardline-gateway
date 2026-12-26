@@ -6,11 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -92,7 +95,11 @@ func TestMCPOpensAReviewWithTheTokenOfItsConfiguration(t *testing.T) {
 	connect := func() *mcp.ClientSession {
 		t.Helper()
 		serverSide, clientSide := mcp.NewInMemoryTransports()
-		if _, err := mcpserver.New(p.serving(cfg)).Connect(ctx, serverSide, nil); err != nil {
+		server, err := mcpserver.New(ctx, p.serving(cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.Connect(ctx, serverSide, nil); err != nil {
 			t.Fatal(err)
 		}
 		cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, clientSide, nil)
@@ -207,5 +214,138 @@ func TestMCPOpensAReviewWithTheTokenOfItsConfiguration(t *testing.T) {
 	}
 	if stdout.Len() != 0 || stderr.Len() != 0 {
 		t.Errorf("the server wrote %q and %q", stdout.String(), stderr.String())
+	}
+}
+
+// The server of the command is told to stop while Bitbucket is silent: one
+// review waits for an answer that does not come, a second waits for its
+// turn, and the client keeps its connection. The server stops all the
+// same. The request under way is given up, and no other is made.
+func TestMCPStopsWhileTheForgeIsSilent(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "hardline")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(boundTrial("dry-run")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	location, err := config.Location(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The stand-in says who the token belongs to, and then nothing: it
+	// keeps the first question about the change until the one who asked
+	// has gone away.
+	asked, left := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	fixture := bitbuckettest.Start(t, "api.bitbucket.org", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		silent := false
+		if strings.HasSuffix(r.URL.Path, "/pullrequests/7") {
+			first.Do(func() { silent = true })
+		}
+		if !silent {
+			change(w, r)
+			return
+		}
+		close(asked)
+		// It waits a little longer than the test does, and then lets go,
+		// so that a failing test ends.
+		select {
+		case <-r.Context().Done():
+			close(left)
+		case <-time.After(15 * time.Second):
+		}
+	}))
+	kept := &vaults{tokens: map[string]string{location: marker}}
+	var stdout, stderr bytes.Buffer
+	p := &program{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, network: fixture.Network, keychain: kept.open}
+
+	// As `hardline mcp` runs it, on another transport than standard input
+	// and output: one context is the life of the server and ends its run.
+	life, stop := context.WithCancel(context.Background())
+	defer stop()
+	server, err := mcpserver.New(life, p.serving(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverSide, clientSide := mcp.NewInMemoryTransports()
+	ended := make(chan error, 1)
+	go func() { ended <- server.Run(life, serverSide) }()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), clientSide, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	opened := make(chan bool, 2)
+	call := func() {
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "open_review", Arguments: map[string]any{"repo": "trial", "change": "7"}})
+		opened <- err == nil && !res.IsError
+	}
+	// A request to the forge is given up by itself after half a minute.
+	// A server that only waited for that has not stopped: what is expected
+	// here takes no time, and is waited for ten seconds.
+	const patience = 10 * time.Second
+	within := func(what string, done <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(patience):
+			t.Fatalf("%s: not within %v", what, patience)
+		}
+	}
+	go call()
+	within("the forge is asked about the change", asked)
+	go call()
+	time.Sleep(50 * time.Millisecond)
+
+	stop()
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the server ended with %v", err)
+		}
+	case <-time.After(patience):
+		t.Fatalf("the server did not stop within %v while the forge was silent", patience)
+	}
+	within("the request under way is given up", left)
+	for range 2 {
+		select {
+		case got := <-opened:
+			if got {
+				t.Error("a review was opened by a server that was told to stop")
+			}
+		case <-time.After(patience):
+			t.Fatal("a call did not come back")
+		}
+	}
+	// The token was read once, for the first call. The forge was asked who
+	// it belongs to and what the change is, and nothing after that.
+	var paths []string
+	for _, r := range fixture.Requests() {
+		paths = append(paths, r.Method+" "+r.URI)
+	}
+	want := []string{"GET /2.0/user", "GET /2.0/repositories/workspace/disposable-repo/pullrequests/7"}
+	if kept.loads != 1 || !slices.Equal(paths, want) {
+		t.Errorf("the Keychain was read %d times, and the forge was asked: %v", kept.loads, paths)
+	}
+}
+
+// A build whose version the MCP server cannot carry in its results serves
+// nothing, and says why.
+func TestMCPRefusesAVersionThatIsTooLong(t *testing.T) {
+	b := newBench(t, boundTrial("dry-run"))
+	defer func(was string) { version = was }(version)
+	version = strings.Repeat("v", 1<<10)
+	code, stdout, stderr := b.run("", "mcp")
+	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "the version of this build is longer than the MCP server of Hardline takes") {
+		t.Errorf("hardline mcp = %d, %q, %q", code, stdout, stderr)
+	}
+	if b.vaults.loads != 0 || len(b.forge.Requests()) != 0 {
+		t.Errorf("%d readings of the Keychain and %d requests", b.vaults.loads, len(b.forge.Requests()))
 	}
 }

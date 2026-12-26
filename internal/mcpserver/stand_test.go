@@ -263,13 +263,19 @@ func start(t *testing.T, st *stand, cfg *config.Config) *session {
 // startWith is start with the bits that the handles are made of.
 func startWith(t *testing.T, st *stand, cfg *config.Config, random io.Reader) *session {
 	t.Helper()
+	return startVersion(t, st, cfg, random, "test")
+}
+
+// startVersion is startWith for a build of that version.
+func startVersion(t *testing.T, st *stand, cfg *config.Config, random io.Reader, version string) *session {
+	t.Helper()
 	token, err := credential.Parse(marker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := &session{t: t, stand: st, wire: &lockedBuffer{}}
-	server := mcpserver.NewWith(mcpserver.Options{
-		Version:     "test",
+	server, err := mcpserver.NewWith(context.Background(), mcpserver.Options{
+		Version:     version,
 		Config:      cfg,
 		ValidChange: bitbucket.ValidChange,
 		Connect: func(ctx context.Context) (mcpserver.Forge, error) {
@@ -280,6 +286,9 @@ func startWith(t *testing.T, st *stand, cfg *config.Config, random io.Reader) *s
 			return account{bitbucket.New(token, "test", st.fixture.Network)}, nil
 		},
 	}, random)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
 	serverSide, clientSide := mcp.NewInMemoryTransports()
@@ -307,8 +316,10 @@ type reply struct {
 	// JSON of value.
 	text  string
 	value map[string]any
-	// size is how long the result was on the wire.
+	// size is how long the result was on the wire, and own how much of
+	// that the tool made: the rest is what the SDK added.
 	size int
+	own  int
 }
 
 // call calls a tool and checks the form of its result: one text, which is
@@ -332,7 +343,8 @@ func (s *session) callWith(ctx context.Context, tool string, arguments any) repl
 	if !ok {
 		s.t.Fatalf("%s: the content is %T", tool, res.Content[0])
 	}
-	out := reply{failed: res.IsError, text: text.Text, size: s.lastSize()}
+	out := reply{failed: res.IsError, text: text.Text}
+	out.size, out.own = s.lastSize()
 	if out.size > mcpserver.ResultLimit {
 		s.t.Errorf("%s: the result is %d bytes on the wire, more than %d", tool, out.size, mcpserver.ResultLimit)
 	}
@@ -366,7 +378,7 @@ func equalJSON(a, b any) bool {
 // client read, as it was written: everything in it, without the envelope
 // of the protocol. What the SDK added to the result of the tool has to fit
 // the room that is kept for it.
-func (s *session) lastSize() int {
+func (s *session) lastSize() (size, own int) {
 	lines := strings.Split(strings.TrimSpace(s.wire.String()), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		if line, ok := strings.CutPrefix(lines[i], "read: "); ok {
@@ -389,10 +401,10 @@ func (s *session) lastSize() int {
 			if added > mcpserver.ProtocolRoom {
 				s.t.Errorf("the SDK added %d bytes to a result, and %d are kept for it", added, mcpserver.ProtocolRoom)
 			}
-			return len(message.Result)
+			return len(message.Result), len(message.Result) - added
 		}
 	}
-	return 0
+	return 0, 0
 }
 
 // open opens the pull request of the stand and returns the result.

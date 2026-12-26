@@ -59,6 +59,12 @@ func (s still) Threads(context.Context, forge.ChangeRef) (forge.ThreadSet, error
 // bound to it.
 func gatewayOf(t *testing.T, f Forge) *gateway {
 	t.Helper()
+	return gatewayFor(t, context.Background(), nil, func(context.Context) (Forge, error) { return f, nil })
+}
+
+// boundConfig loads a configuration whose account and repository are bound.
+func boundConfig(t *testing.T) *config.Config {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.json")
 	content := `{"account": {"provider": "bitbucket-cloud", "actor_id": "` + testActor + `", "credential": "keychain"},
 		"repositories": {"trial": {"repository": "workspace/disposable-repo", "repository_id": "` + testRepo + `", "mode": "dry-run", "allow": ["comment"], "disclosure": true}}}`
@@ -69,13 +75,25 @@ func gatewayOf(t *testing.T, f Forge) *gateway {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options := Options{Version: "test", Config: cfg, ValidChange: func(string) bool { return true }, Connect: func(context.Context) (Forge, error) { return f, nil }}
-	return &gateway{options: options, store: review.NewStore(review.Limits{
-		Reviews: maxReviews, Content: maxContent, Files: maxFiles,
-		PatchPage: patchPage, ThreadPage: threadPage,
-		Body: maxBody, Title: maxTitle, Description: maxDescription, Name: maxName,
-		PatchFits: patchFits, ThreadsFit: threadsFit,
-	}, rand.Reader)}
+	return cfg
+}
+
+// gatewayFor returns a gateway that lives as long as life. A call that has
+// passed the checks of its arguments, and goes on to wait for its turn,
+// says so on checked.
+func gatewayFor(t *testing.T, life context.Context, checked chan<- struct{}, connect func(context.Context) (Forge, error)) *gateway {
+	t.Helper()
+	valid := func(string) bool {
+		if checked != nil {
+			checked <- struct{}{}
+		}
+		return true
+	}
+	g, err := newGateway(life, Options{Version: "test", Config: boundConfig(t), ValidChange: valid, Connect: connect}, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
 }
 
 // called calls a tool of the gateway as the server does, and returns the

@@ -55,6 +55,13 @@ const (
 // Store holds the open reviews of one process. Nothing closes a review and
 // none is dropped to make room: a handle that was given stays good until the
 // process ends.
+//
+// The handle of a review is new among the open reviews, and the handles of
+// one review differ from each other: both are checked. That a file, a page
+// or a comment of one review has another handle than one of another review
+// is not checked. It rests on the random source. Such a handle is looked up
+// in the review that it is given with and nowhere else, so two that are
+// equal lead each to its own review.
 type Store struct {
 	limits Limits
 	random io.Reader
@@ -71,6 +78,14 @@ type Store struct {
 // is the system's source of randomness in a release.
 func NewStore(limits Limits, random io.Reader) *Store {
 	return &Store{limits: limits, random: random, admit: make(chan struct{}, 1), reviews: map[string]*Review{}}
+}
+
+// Held reports how many reviews are open, and how many bytes of content
+// they hold together.
+func (s *Store) Held() (reviews, content int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.reviews), s.used
 }
 
 // Review returns the open review with the handle.
@@ -113,11 +128,14 @@ func (c *Candidate) Discard() { c.once.Do(func() { <-c.store.admit }) }
 // capture is called, and whether there is room for its content before the
 // candidate is returned. The reviews that are open stay readable meanwhile.
 // A failure leaves nothing behind.
+//
+// A caller whose context has ended is not let in, capture is not called for
+// it, and the making of the pages stops between two of them.
 func (s *Store) Open(ctx context.Context, capture func(context.Context) (Captured, error)) (*Candidate, error) {
 	select {
 	case s.admit <- struct{}{}:
 	case <-ctx.Done():
-		return nil, &forge.Refusal{Reason: forge.Unavailable, Cause: ctx.Err()}
+		return nil, gaveUp(ctx)
 	}
 	admitted := true
 	defer func() {
@@ -125,6 +143,11 @@ func (s *Store) Open(ctx context.Context, capture func(context.Context) (Capture
 			<-s.admit
 		}
 	}()
+	// Its turn and the end of its context may have come at once, and then
+	// either was taken.
+	if err := gaveUp(ctx); err != nil {
+		return nil, err
+	}
 
 	s.mu.Lock()
 	full := len(s.reviews) >= s.limits.Reviews
@@ -136,7 +159,7 @@ func (s *Store) Open(ctx context.Context, capture func(context.Context) (Capture
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.build(captured)
+	r, err := s.build(ctx, captured)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +178,7 @@ func (s *Store) Open(ctx context.Context, capture func(context.Context) (Capture
 }
 
 // builder makes one review. It counts what the review keeps, and it gives
-// no handle twice.
+// no handle twice in that review.
 type builder struct {
 	limits Limits
 	random io.Reader
@@ -201,8 +224,8 @@ func (b *builder) cursors(kind string, n int) (next []string, at map[string]int,
 }
 
 // build makes the review of a capture. What it keeps is its own: nothing
-// of it is a part of what the capture holds.
-func (s *Store) build(captured Captured) (*Review, error) {
+// of it is a part of what the capture holds. It stops when ctx ends.
+func (s *Store) build(ctx context.Context, captured Captured) (*Review, error) {
 	b := &builder{limits: s.limits, random: s.random, given: map[string]bool{}}
 	if len(captured.Comparison.Files) > s.limits.Files {
 		return nil, ErrManyFiles
@@ -229,7 +252,7 @@ func (s *Store) build(captured Captured) (*Review, error) {
 		// A patch that is no text cannot be handed out as text. Its file
 		// has no page, and the adapter has given it the gap that says why.
 		if utf8.Valid(change.Patch) {
-			if f.pages, err = cutPatch(change.Patch, s.limits.PatchPage, s.limits.PatchFits); err != nil {
+			if f.pages, err = cutPatch(ctx, change.Patch, s.limits.PatchPage, s.limits.PatchFits); err != nil {
 				return nil, err
 			}
 			for _, page := range f.pages {
@@ -243,11 +266,23 @@ func (s *Store) build(captured Captured) (*Review, error) {
 		r.Files = append(r.Files, f)
 		r.files[f.ID] = f
 	}
-	if err := b.discuss(r, captured.Discussion); err != nil {
+	if err := b.discuss(ctx, r, captured.Discussion); err != nil {
+		return nil, err
+	}
+	if err := gaveUp(ctx); err != nil {
 		return nil, err
 	}
 	r.size = b.size
 	return r, nil
+}
+
+// own returns a number of its own for the one that n points to.
+func own(n *int64) *int64 {
+	if n == nil {
+		return nil
+	}
+	value := *n
+	return &value
 }
 
 // short keeps a text of at most limit bytes, and of a longer one its
@@ -259,7 +294,7 @@ func (b *builder) short(text string, limit int) (kept string, cut bool) {
 
 // discuss puts the discussion into the review: its comments one thread
 // after the other, cut into pages of whole comments.
-func (b *builder) discuss(r *Review, set forge.ThreadSet) error {
+func (b *builder) discuss(ctx context.Context, r *Review, set forge.ThreadSet) error {
 	r.gaps = append([]forge.DiscussionGap(nil), set.Gaps...)
 	var comments []Comment
 	for _, thread := range set.Threads {
@@ -284,10 +319,8 @@ func (b *builder) discuss(r *Review, set forge.ThreadSet) error {
 			if c.Body, c.BodyCut = b.short(comment.Body, b.limits.Body); c.BodyCut {
 				r.cut = true
 			}
-			if comment.Inline != nil {
-				place := *comment.Inline
-				place.Path = b.keep(place.Path)
-				c.Inline = &place
+			if at := comment.Inline; at != nil {
+				c.Inline = &forge.Inline{Path: b.keep(at.Path), From: own(at.From), To: own(at.To), StartFrom: own(at.StartFrom), StartTo: own(at.StartTo)}
 			}
 			comments = append(comments, c)
 		}
@@ -298,6 +331,9 @@ func (b *builder) discuss(r *Review, set forge.ThreadSet) error {
 	var page []Comment
 	texts := 0
 	for _, c := range comments {
+		if err := gaveUp(ctx); err != nil {
+			return err
+		}
 		if len(page) > 0 && (texts+len(c.Body) > b.limits.ThreadPage || !b.limits.ThreadsFit(append(page[:len(page):len(page)], c))) {
 			r.talk = append(r.talk, page)
 			page, texts = nil, 0

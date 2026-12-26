@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/killabayte/hardline-gateway/internal/forge"
@@ -873,8 +876,10 @@ func TestAnOpenThatComesToNothing(t *testing.T) {
 	}
 }
 
-// A handle is never given twice, and a review whose handles cannot be made
-// is none.
+// A handle is never given twice within one review, the handle of a review
+// is new among the open ones, and a review whose handles cannot be made is
+// none. Between two reviews the handles of files, pages and comments are
+// not compared: that they differ rests on the random source.
 func TestHandlesThatCannotBeMade(t *testing.T) {
 	captured := of(file("a", "0123456789abcde\nsecond\n"), file("b", "one\n"))
 	captured.Discussion = forge.ThreadSet{Threads: []forge.Thread{{Comments: []forge.Comment{comment("1", "", strings.Repeat("x", 20)), comment("2", "1", strings.Repeat("x", 20)), comment("3", "1", "x")}}}}
@@ -958,8 +963,15 @@ func TestOneCaptureAtATime(t *testing.T) {
 		second <- err
 	}()
 	cancel()
+	var gone error
+	select {
+	case gone = <-second:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("the caller that gave up still waits for its turn")
+	}
 	var refusal *forge.Refusal
-	if err := <-second; !errors.As(err, &refusal) || refusal.Reason != forge.Unavailable || !errors.Is(err, context.Canceled) {
+	if err := gone; !errors.As(err, &refusal) || refusal.Reason != forge.Unavailable || !errors.Is(err, context.Canceled) {
 		t.Errorf("the caller that gave up got %v", err)
 	}
 	// Nor does one begin while the first candidate is neither installed
@@ -1000,8 +1012,11 @@ func TestOneCaptureAtATime(t *testing.T) {
 func TestReviewsShareNothing(t *testing.T) {
 	store := review.NewStore(small(), &counting{})
 	patch := []byte("0123456789abcde\nsecond\n")
+	placed := comment("1", "", "body")
+	lines := []int64{3, 6, 2, 5}
+	placed.Inline = &forge.Inline{Path: "a", From: &lines[0], To: &lines[1], StartFrom: &lines[2], StartTo: &lines[3]}
 	captured := review.Captured{Pin: pin, Comparison: forge.Comparison{Files: []forge.FileChange{{Status: forge.Modified, OldPath: "a", NewPath: "a", Patch: patch, Gaps: []forge.Gap{forge.Truncated}}}},
-		Discussion: forge.ThreadSet{Threads: []forge.Thread{{Comments: []forge.Comment{comment("1", "", "body")}, Resolution: forge.ThreadUnresolved}}, Gaps: []forge.DiscussionGap{forge.MoreComments}}}
+		Discussion: forge.ThreadSet{Threads: []forge.Thread{{Comments: []forge.Comment{placed}, Resolution: forge.ThreadUnresolved}}, Gaps: []forge.DiscussionGap{forge.MoreComments}}}
 	a, b := opened(t, store, captured), opened(t, store, captured)
 	readA, deliverA, _ := a.Patch(a.Files[0].ID, nil)
 	readB, _, _ := b.Patch(b.Files[0].ID, nil)
@@ -1027,9 +1042,232 @@ func TestReviewsShareNothing(t *testing.T) {
 	captured.Comparison.Files[0].Gaps[0] = forge.Binary
 	captured.Discussion.Gaps[0] = forge.DetachedReply
 	captured.Discussion.Threads[0].Comments[0].Body = "another"
+	for i := range lines {
+		lines[i] = 99
+	}
+	captured.Discussion.Threads[0].Comments[0].Inline.Path = "another"
 	again, _, _ := b.Patch(b.Files[0].ID, nil)
 	talk, _, _ := b.Threads(nil)
 	if again.Text != "0123456789abcde\n" || second.Text != "second\n" || again.File.Gaps[0] != forge.Truncated || talk.Comments[0].Body != "body" || talk.Coverage.Discussion.Gaps[0] != forge.MoreComments {
 		t.Errorf("after the capture changed: %q, %q, %v, %q, %v", again.Text, second.Text, again.File.Gaps, talk.Comments[0].Body, talk.Coverage.Discussion.Gaps)
 	}
+	// The place of an inline comment is the review's own too, in each of
+	// the two reviews, and neither has the numbers of the other.
+	other, _, _ := a.Threads(nil)
+	for name, at := range map[string]*forge.Inline{"one review": talk.Comments[0].Inline, "the other": other.Comments[0].Inline} {
+		if at == nil || at.Path != "a" || at.From == nil || *at.From != 3 || at.To == nil || *at.To != 6 || at.StartFrom == nil || *at.StartFrom != 2 || at.StartTo == nil || *at.StartTo != 5 {
+			t.Errorf("after the capture changed, %s has the place %+v", name, at)
+		}
+	}
+	if x, y := talk.Comments[0].Inline, other.Comments[0].Inline; x == y || x.From == y.From || x.To == y.To || x.StartFrom == y.StartFrom || x.StartTo == y.StartTo {
+		t.Error("the two reviews share the place of a comment")
+	}
+	// A place without a number stays without it.
+	bare := comment("1", "", "body")
+	bare.Inline = &forge.Inline{Path: "a", To: &lines[1]}
+	only := opened(t, store, review.Captured{Pin: pin, Discussion: forge.ThreadSet{Threads: []forge.Thread{{Comments: []forge.Comment{bare}}}}})
+	if read, _, _ := only.Threads(nil); read.Comments[0].Inline.From != nil || read.Comments[0].Inline.StartFrom != nil || read.Comments[0].Inline.StartTo != nil || *read.Comments[0].Inline.To != 99 {
+		t.Errorf("a place with one number is %+v", read.Comments[0].Inline)
+	}
+}
+
+// A caller that gave up is not let in, also when no capture is under way:
+// its turn and the end of its context are there at once, and whichever is
+// taken, nothing is captured for it.
+func TestACallerThatGaveUpIsNotLetIn(t *testing.T) {
+	store := review.NewStore(small(), &counting{})
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := 0
+	for range 2000 {
+		candidate, err := store.Open(gone, func(context.Context) (review.Captured, error) {
+			calls++
+			return of(file("a", "one\n")), nil
+		})
+		var refused *forge.Refusal
+		if !errors.As(err, &refused) || refused.Reason != forge.Unavailable || !errors.Is(err, context.Canceled) || candidate != nil {
+			t.Fatalf("Open = %v, %v", candidate, err)
+		}
+	}
+	if reviews, content := store.Held(); calls != 0 || reviews != 0 || content != 0 {
+		t.Errorf("%d captures began, and the store holds %d reviews of %d bytes", calls, reviews, content)
+	}
+	// The turn is free for a caller that waits for its review.
+	opened(t, store, of(file("a", "one\n")))
+}
+
+// asking is a context that says when it is first asked for its end.
+type asking struct {
+	context.Context
+	once  sync.Once
+	asked chan struct{}
+}
+
+func (a *asking) Done() <-chan struct{} {
+	a.once.Do(func() { close(a.asked) })
+	return a.Context.Done()
+}
+
+// When the life that the callers share ends, the capture under way comes
+// to nothing, also where the forge still answered it, and the one that
+// waited for its turn does not begin.
+func TestTheEndOfALifeEndsACaptureAndThoseThatWait(t *testing.T) {
+	limits := small()
+	var fits atomic.Int32
+	limits.PatchFits = func(string) bool {
+		fits.Add(1)
+		return true
+	}
+	store := review.NewStore(limits, &counting{})
+	life, end := context.WithCancel(context.Background())
+	defer end()
+	entered, release := make(chan struct{}), make(chan struct{})
+	// The forge answers on every way out of the test.
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(release) }) }
+	defer letGo()
+	// What takes no time is waited for this long, and no longer.
+	soon := func(what string, happened <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-happened:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: not within ten seconds", what)
+		}
+	}
+	captured := of(file("a", strings.Repeat("a line of a patch\n", 50)))
+
+	type outcome struct {
+		candidate *review.Candidate
+		err       error
+	}
+	first, second := make(chan outcome, 1), make(chan outcome, 1)
+	var began atomic.Int32
+	go func() {
+		candidate, err := store.Open(life, func(context.Context) (review.Captured, error) {
+			close(entered)
+			// The forge answers, whatever became of the caller.
+			<-release
+			return captured, nil
+		})
+		first <- outcome{candidate, err}
+	}()
+	soon("the first capture begins", entered)
+	// The second caller says when it asks whether its context has ended,
+	// which it does where it begins to wait for its turn. The turn is
+	// taken: from then on it waits.
+	waiting := &asking{Context: life, asked: make(chan struct{})}
+	go func() {
+		candidate, err := store.Open(waiting, func(context.Context) (review.Captured, error) {
+			began.Add(1)
+			return captured, nil
+		})
+		second <- outcome{candidate, err}
+	}()
+	soon("the second caller waits for its turn", waiting.asked)
+	end()
+	// The one that waited is told at once, while the first is still held.
+	var got, held outcome
+	select {
+	case got = <-second:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the capture that waited was not told that its life ended")
+	}
+	letGo()
+	select {
+	case held = <-first:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the capture under way did not end")
+	}
+	for name, o := range map[string]outcome{"the capture under way": held, "the capture that waited": got} {
+		var refused *forge.Refusal
+		if !errors.As(o.err, &refused) || refused.Reason != forge.Unavailable || !errors.Is(o.err, context.Canceled) || o.candidate != nil {
+			t.Errorf("%s: Open = %v, %v", name, o.candidate, o.err)
+		}
+	}
+	if reviews, content := store.Held(); began.Load() != 0 || fits.Load() != 0 || reviews != 0 || content != 0 {
+		t.Errorf("%d further captures began, %d pages were cut, and the store holds %d reviews of %d bytes", began.Load(), fits.Load(), reviews, content)
+	}
+	// Nothing holds the turn.
+	opened(t, store, captured)
+}
+
+// The making of the pages stops between two of them when the caller gives
+// up, for a patch and for a discussion.
+func TestTheCuttingOfPagesStopsForACallerThatGaveUp(t *testing.T) {
+	long := of(file("a", strings.Repeat("a line of a patch\n", 200)))
+	t.Run("a patch", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		limits, asked := small(), 0
+		limits.PatchFits = func(string) bool {
+			if asked++; asked == 3 {
+				cancel()
+			}
+			return true
+		}
+		store := review.NewStore(limits, &counting{})
+		candidate, err := store.Open(ctx, giving(long))
+		var refused *forge.Refusal
+		if !errors.As(err, &refused) || refused.Reason != forge.Unavailable || !errors.Is(err, context.Canceled) || candidate != nil {
+			t.Errorf("Open = %v, %v", candidate, err)
+		}
+		// The page that was being cut is the last one.
+		if reviews, _ := store.Held(); asked != 3 || reviews != 0 {
+			t.Errorf("%d pages were asked about, and the store holds %d reviews", asked, reviews)
+		}
+		opened(t, store, of(file("a", "one\n")))
+	})
+	t.Run("a discussion", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		limits, asked := small(), 0
+		limits.ThreadsFit = func([]review.Comment) bool {
+			if asked++; asked == 3 {
+				cancel()
+			}
+			return true
+		}
+		var thread forge.Thread
+		for i := range 200 {
+			thread.Comments = append(thread.Comments, comment(strconv.Itoa(i+1), "", "a text"))
+		}
+		store := review.NewStore(limits, &counting{})
+		candidate, err := store.Open(ctx, giving(review.Captured{Pin: pin, Discussion: forge.ThreadSet{Threads: []forge.Thread{thread}}}))
+		var refused *forge.Refusal
+		if !errors.As(err, &refused) || refused.Reason != forge.Unavailable || !errors.Is(err, context.Canceled) || candidate != nil {
+			t.Errorf("Open = %v, %v", candidate, err)
+		}
+		// The comment that was being placed is the last one: it is asked
+		// about twice at the most.
+		if reviews, _ := store.Held(); asked > 4 || reviews != 0 {
+			t.Errorf("%d pages were asked about, and the store holds %d reviews", asked, reviews)
+		}
+	})
+	// A caller that gave up while the forge answered gets no page at all.
+	t.Run("before the first page", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		limits, asked := small(), 0
+		limits.PatchFits = func(string) bool {
+			asked++
+			return true
+		}
+		store := review.NewStore(limits, &counting{})
+		candidate, err := store.Open(ctx, func(context.Context) (review.Captured, error) {
+			cancel()
+			return long, nil
+		})
+		if !errors.Is(err, context.Canceled) || candidate != nil || asked != 0 {
+			t.Errorf("Open = %v, %v, after %d pages", candidate, err, asked)
+		}
+		// Also where there is nothing to cut.
+		ctx, cancel = context.WithCancel(context.Background())
+		candidate, err = store.Open(ctx, func(context.Context) (review.Captured, error) {
+			cancel()
+			return review.Captured{Pin: pin}, nil
+		})
+		if reviews, _ := store.Held(); !errors.Is(err, context.Canceled) || candidate != nil || reviews != 0 {
+			t.Errorf("a change of no file: Open = %v, %v", candidate, err)
+		}
+	})
 }

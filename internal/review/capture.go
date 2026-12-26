@@ -38,16 +38,31 @@ type Captured struct {
 // was read between them is that of the pin. A capture that failed or moved
 // gives nothing, also when everything in between was read whole.
 func Capture(ctx context.Context, from Source, change forge.ChangeRef) (Captured, error) {
+	// A caller that gave up is asked nothing more for: each step begins
+	// only while the capture is wanted still, whatever the source itself
+	// makes of a context that has ended.
+	if err := gaveUp(ctx); err != nil {
+		return Captured{}, err
+	}
 	before, err := from.Inspect(ctx, change)
 	if err != nil {
+		return Captured{}, err
+	}
+	if err := gaveUp(ctx); err != nil {
 		return Captured{}, err
 	}
 	comparison, err := from.Compare(ctx, before.Pin)
 	if err != nil {
 		return Captured{}, err
 	}
+	if err := gaveUp(ctx); err != nil {
+		return Captured{}, err
+	}
 	discussion, err := from.Threads(ctx, change)
 	if err != nil {
+		return Captured{}, err
+	}
+	if err := gaveUp(ctx); err != nil {
 		return Captured{}, err
 	}
 	after, err := from.Inspect(ctx, change)
@@ -60,8 +75,17 @@ func Capture(ctx context.Context, from Source, change forge.ChangeRef) (Captured
 		return Captured{}, &forge.Refusal{Reason: forge.Moved}
 	}
 	// A caller that gave up gets nothing to go on with.
-	if err := ctx.Err(); err != nil {
-		return Captured{}, &forge.Refusal{Reason: forge.Unavailable, Cause: err}
+	if err := gaveUp(ctx); err != nil {
+		return Captured{}, err
 	}
 	return Captured{Pin: before.Pin, Meta: after.Meta, Comparison: comparison, Discussion: discussion}, nil
+}
+
+// gaveUp returns the refusal for a caller whose context has ended, and nil
+// while it has not.
+func gaveUp(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return &forge.Refusal{Reason: forge.Unavailable, Cause: err}
+	}
+	return nil
 }

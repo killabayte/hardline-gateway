@@ -520,7 +520,7 @@ func TestMCPInitialize(t *testing.T) {
 		t.Errorf("the tools are %v", names)
 	}
 	for id, tc := range []struct{ call, want string }{
-		{`"name":"open_review","arguments":{"repo":"trial","change":"7"}`, "the account of the configuration is not bound to its identity. The owner runs: hardline auth"},
+		{`"name":"open_review","arguments":{"repo":"trial","change":"7"}`, "the account of the configuration is not bound to its identity. The owner runs hardline auth and starts the MCP server again"},
 		{`"name":"open_review","arguments":{"repo":"another","change":"7"}`, "no repository is configured under this name"},
 		{`"name":"open_review","arguments":{"repo":"trial","change":"7","url":"https://elsewhere.example/"}`, "the arguments are not what this tool takes"},
 		{`"name":"read_patch","arguments":{"review_id":"review_00000000000000000000000000000001","file_id":"file_00000000000000000000000000000002"}`, "no such review in this process. A review ends with the process that opened it"},
