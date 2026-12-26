@@ -30,7 +30,7 @@ import (
 
 const (
 	marker   = "ATATT3xHARDLINE-MARKER-kV7qZ2mN8pL4wX9c_Rt5.Yb~Hs+Jd/Ef=="
-	actor    = "{11111111-2222-3333-4444-555555555555}"
+	actor    = "{11111111-2222-3333-4444-55555555abcd}"
 	stranger = "{99999999-8888-7777-6666-555555555555}"
 	repoID   = "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}"
 	repoName = "workspace/disposable-repo"
@@ -62,6 +62,8 @@ type stand struct {
 	author      string
 	authorID    string // the member uuid of the author, with its comma, or nothing
 	verdicts    string // the list of the participants
+	state       string // of the pull request
+	head        string // the full revision of the source branch
 	files       []added
 	comments    string         // the whole answer to the request for the comments
 	status      map[string]int // a path to the status that it is answered with
@@ -123,15 +125,15 @@ func (s *stand) serve(w http.ResponseWriter, r *http.Request) {
 	case "/2.0/user":
 		answer = `{"type": "user", "uuid": "` + s.viewer + `", "display_name": ` + quote(hostile) + `}`
 	case byName + "pullrequests/7":
-		answer = `{"type": "pullrequest", "id": 7, "state": "OPEN", "title": ` + quote(s.title) + `, "summary": {"raw": ` + quote(s.description) + `},
+		answer = `{"type": "pullrequest", "id": 7, "state": "` + s.state + `", "title": ` + quote(s.title) + `, "summary": {"raw": ` + quote(s.description) + `},
 			"author": {` + s.authorID + `"display_name": ` + quote(s.author) + `}, "participants": ` + s.verdicts + `,
-			"source": ` + side("feature/one", source) + `, "destination": ` + side("main", target) + `}`
-	case byName + "commit/" + source[:12]:
-		answer = commit(source)
+			"source": ` + side("feature/one", s.head) + `, "destination": ` + side("main", target) + `}`
+	case byName + "commit/" + s.head[:12]:
+		answer = commit(s.head)
 	case byName + "commit/" + target[:12]:
 		answer = commit(target)
 	case byID + "refs/branches":
-		answer = `{"pagelen": 10, "page": 1, "size": 2, "values": [` + branch("feature/one", source) + `,` + branch("main", target) + `]}`
+		answer = `{"pagelen": 10, "page": 1, "size": 2, "values": [` + branch("feature/one", s.head) + `,` + branch("main", target) + `]}`
 	case byID + "diffstat/" + source + ".." + target:
 		var entries []string
 		for _, f := range s.files {
@@ -216,9 +218,14 @@ func (c *counting) Read(p []byte) (int, error) {
 // what a test changes of it.
 func configured(t *testing.T, actorID, repository string) *config.Config {
 	t.Helper()
+	return configuredAs(t, `{"account": {"provider": "bitbucket-cloud", "actor_id": "`+actorID+`", "credential": "keychain"},
+		"repositories": {"trial": {"repository": "`+repoName+`", "repository_id": "`+repository+`", "mode": "dry-run", "allow": ["comment"], "disclosure": true}}}`)
+}
+
+// configuredAs loads a configuration with that content.
+func configuredAs(t *testing.T, content string) *config.Config {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.json")
-	content := `{"account": {"provider": "bitbucket-cloud", "actor_id": "` + actorID + `", "credential": "keychain"},
-		"repositories": {"trial": {"repository": "` + repoName + `", "repository_id": "` + repository + `", "mode": "dry-run", "allow": ["comment"], "disclosure": true}}}`
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -285,6 +292,7 @@ func startVersion(t *testing.T, st *stand, cfg *config.Config, random io.Reader,
 		Version:     version,
 		Config:      cfg,
 		ValidChange: bitbucket.ValidChange,
+		Plan:        bitbucket.Plan,
 		Connect: func(ctx context.Context) (mcpserver.Forge, error) {
 			s.connects.Add(1)
 			if s.connect != nil {
@@ -517,6 +525,7 @@ func (s *stand) usualAnswers() {
 		s.files = []added{{path: "one.txt", lines: []string{"first", "second"}}}
 		s.comments = page()
 		s.authorID, s.verdicts = `"uuid": "`+stranger+`", `, `[]`
+		s.state, s.head = "OPEN", source
 	})
 }
 

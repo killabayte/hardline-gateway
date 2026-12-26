@@ -20,8 +20,8 @@ import (
 
 var update = flag.Bool("update", false, "write the transcript anew")
 
-// The server offers three tools, each with arguments that are texts, and no
-// other capability.
+// The server offers six tools, each with its arguments and no others, and no
+// other capability. All arguments are texts but the comments of a draft.
 func TestTheToolsOfTheServer(t *testing.T) {
 	s := usual(t)
 	capabilities := s.client.InitializeResult().Capabilities
@@ -33,9 +33,12 @@ func TestTheToolsOfTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][2][]string{
-		"open_review":  {{"change", "repo"}, {"change", "repo"}},
-		"read_patch":   {{"cursor", "file_id", "review_id"}, {"file_id", "review_id"}},
-		"list_threads": {{"cursor", "review_id"}, {"review_id"}},
+		"open_review":   {{"change", "repo"}, {"change", "repo"}},
+		"read_patch":    {{"cursor", "file_id", "review_id"}, {"file_id", "review_id"}},
+		"list_threads":  {{"cursor", "review_id"}, {"review_id"}},
+		"set_draft":     {{"comments", "decision", "review_id", "summary"}, {"comments", "decision", "review_id"}},
+		"show_draft":    {{"review_id"}, {"review_id"}},
+		"submit_review": {{"plan_id", "review_id"}, {"plan_id", "review_id"}},
 	}
 	if len(tools.Tools) != len(want) {
 		t.Fatalf("%d tools", len(tools.Tools))
@@ -62,7 +65,11 @@ func TestTheToolsOfTheServer(t *testing.T) {
 		var names []string
 		for name, property := range schema.Properties {
 			names = append(names, name)
-			if property.Type != "string" || property.Description == "" {
+			kind := "string"
+			if name == "comments" {
+				kind = "array"
+			}
+			if property.Type != kind || property.Description == "" {
 				t.Errorf("%s: the argument %s is %+v", tool.Name, name, property)
 			}
 		}
@@ -106,7 +113,7 @@ func TestTranscript(t *testing.T) {
 	})
 	s := start(t, st, configured(t, actor, repoID))
 	tools, err := s.client.ListTools(context.Background(), nil)
-	if err != nil || len(tools.Tools) != 3 {
+	if err != nil || len(tools.Tools) != 6 {
 		t.Fatal(err)
 	}
 	opened := s.open()
@@ -124,6 +131,14 @@ func TestTranscript(t *testing.T) {
 		t.Errorf("the coverage at the end is %v", at(t, done.value, "coverage"))
 	}
 
+	s.recorded("testdata/transcript.jsonl")
+}
+
+// recorded compares the messages of the session with a file of the repository,
+// or writes them there.
+func (s *session) recorded(file string) {
+	t := s.t
+	t.Helper()
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(s.wire.String()), "\n") {
 		switch {
@@ -152,7 +167,6 @@ func TestTranscript(t *testing.T) {
 		}
 		return -cmp.Compare(a[0], b[0])
 	})
-	const file = "testdata/transcript.jsonl"
 	if *update {
 		if err := os.WriteFile(file, []byte(strings.Join(got, "\n")+"\n"), 0o644); err != nil {
 			t.Fatal(err)

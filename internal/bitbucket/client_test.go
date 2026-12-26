@@ -23,7 +23,7 @@ import (
 const (
 	marker = "ATATT3xHARDLINE-MARKER-kV7qZ2mN8pL4wX9c_Rt5.Yb~Hs+Jd/Ef=="
 	remote = "REMOTE-TEXT-that-the-forge-sent"
-	actor  = "{11111111-2222-3333-4444-555555555555}"
+	actor  = "{11111111-2222-3333-4444-55555555abcd}"
 	repoID = "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}"
 	name   = "workspace/disposable-repo"
 	origin = "api.bitbucket.org:443"

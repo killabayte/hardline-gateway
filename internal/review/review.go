@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"sync"
 	"unicode/utf8"
@@ -126,6 +127,20 @@ type Review struct {
 
 	mu       sync.Mutex
 	talkRead []bool
+
+	// terms are what the review was opened under, and talkPrint is a digest
+	// of the discussion as the provider gave it, uncut.
+	terms     Terms
+	talkPrint [sha256.Size]byte
+
+	// desk guards what follows, see Begin.
+	desk  sync.Mutex
+	draft forge.Draft
+	// current is the preview of the draft that may be submitted. Nil: none
+	// was handed over since the draft was replaced.
+	current *Preview
+	// submission is what became of the review once it was submitted.
+	submission *Submission
 }
 
 // Authorship says whether the account that a review is made as wrote the

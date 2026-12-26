@@ -6,7 +6,7 @@ Hardline lets a local agent review a proposed change and act on your behalf, wit
 
 The repository is `hardline-gateway`. The product is called Hardline for short, and its command is `hardline`.
 
-**Status** · Early development. The executable keeps the private configuration, stores your Bitbucket API token, binds your account and your repositories to their identities on Bitbucket Cloud and checks all of that. An agent can open a pull request through it and read what was captured: the changed files, their patches and the discussion. It cannot draft, comment or approve yet. Its requests to Bitbucket are tested against a local stand-in and have not been tried with a real token yet. The [roadmap](docs/ROADMAP.md) lists the work, Bitbucket Cloud first.
+**Status** · Early development. The executable keeps the private configuration, stores your Bitbucket API token, binds your account and your repositories to their identities on Bitbucket Cloud and checks all of that. An agent can open a pull request through it, read what was captured, draft general comments with a summary and an approval, preview exactly what would be published, and submit that in dry-run. A submission is simulated: nothing can be published yet, whatever the mode. Its requests to Bitbucket are tested against a local stand-in and have not been tried with a real token yet. The [roadmap](docs/ROADMAP.md) lists the work, Bitbucket Cloud first.
 
 ## What it is
 
@@ -69,7 +69,7 @@ A later `auth` replaces the stored token and binds what is still unbound. It doe
 
 `doctor` checks the configuration, the token, the account and every repository, bound earlier or not. It reads only. It compares what Bitbucket says with the recorded identities, so it reports a token of another account and a name that now leads to another repository.
 
-`hardline mcp` is the command an MCP client starts. It refuses to start on a configuration that is invalid or open to other users. Today it offers three tools, and all three only read: `open_review` captures a pull request of a configured repository, `read_patch` hands out the patch of one changed file page by page, and `list_threads` hands out the discussion. The tools that draft and publish a review do not exist yet, so nothing can be written through it. It reads the configuration once, when it starts: after `auth` or `init` has changed it, start the MCP server again.
+`hardline mcp` is the command an MCP client starts. It refuses to start on a configuration that is invalid or open to other users. It offers six tools. `open_review` captures a pull request of a configured repository, `read_patch` hands out the patch of one changed file page by page, and `list_threads` hands out the discussion. `set_draft` replaces the draft of a review, `show_draft` previews it with the policy's answer, and `submit_review` submits what was previewed. In this version a submission is a simulation, and a repository in live mode is refused: the program has no request that could write to the forge. The server goes by the configuration that it read when it started, and a submission is refused when the file says something else about the repository by then: after a change of the configuration, start the MCP server again and open a fresh review.
 
 ### The token
 

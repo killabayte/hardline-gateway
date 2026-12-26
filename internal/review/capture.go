@@ -34,6 +34,9 @@ type Captured struct {
 	// Discussion is what was there between the two inspections. The pin
 	// says nothing of it: a comment may come or go while the revisions stay.
 	Discussion forge.ThreadSet
+	// Terms are those that the change is reviewed under. Whoever captures
+	// it for a review adds them.
+	Terms Terms
 }
 
 // Capture takes the change as it is now, for the account with the identity

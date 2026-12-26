@@ -1,7 +1,9 @@
 // Package mcpserver serves the Model Context Protocol to one agent.
 //
-// It offers the tools that read a review: open_review, read_patch and
-// list_threads. Everything that a tool returns of a change was written by
+// It offers the tools that read a review, which are open_review, read_patch
+// and list_threads, and those that prepare what is said of it: set_draft,
+// show_draft and submit_review. The last one simulates a submission. Nothing
+// in this package can change anything at the forge. Everything that a tool returns of a change was written by
 // other people. It leaves this package as the value of a named member of a
 // result and as nothing else: no description, no name of a member and no
 // text of a failure is made of it.
@@ -74,11 +76,14 @@ type Options struct {
 	// Version names this build.
 	Version string
 	// Config is the configuration as it was loaded when the process began.
-	// It is not read again.
+	// The server goes by it as long as it runs. Before a submission the
+	// file is read once more, and has to say the same.
 	Config *config.Config
 	// ValidChange reports whether a text can be the identifier of a change
 	// at the provider. It asks nobody.
 	ValidChange func(change string) bool
+	// Plan turns a draft into the steps of the provider. It asks nobody.
+	Plan review.Planner
 	// Connect returns the account of the owner with the credential of the
 	// configuration. It may read the credential. It sends nothing.
 	Connect func(ctx context.Context) (Forge, error)

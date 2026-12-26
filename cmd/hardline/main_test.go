@@ -516,7 +516,7 @@ func TestMCPInitialize(t *testing.T) {
 		names = append(names, entry.(map[string]any)["name"].(string))
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"list_threads", "open_review", "read_patch"}) {
+	if !slices.Equal(names, []string{"list_threads", "open_review", "read_patch", "set_draft", "show_draft", "submit_review"}) {
 		t.Errorf("the tools are %v", names)
 	}
 	for id, tc := range []struct{ call, want string }{
@@ -525,6 +525,9 @@ func TestMCPInitialize(t *testing.T) {
 		{`"name":"open_review","arguments":{"repo":"trial","change":"7","url":"https://elsewhere.example/"}`, "the arguments are not what this tool takes"},
 		{`"name":"read_patch","arguments":{"review_id":"review_00000000000000000000000000000001","file_id":"file_00000000000000000000000000000002"}`, "no such review in this process. A review ends with the process that opened it"},
 		{`"name":"list_threads","arguments":{"review_id":"review_00000000000000000000000000000001"}`, "no such review in this process. A review ends with the process that opened it"},
+		{`"name":"set_draft","arguments":{"review_id":"review_00000000000000000000000000000001","comments":[],"decision":"keep"}`, "no such review in this process. A review ends with the process that opened it"},
+		{`"name":"show_draft","arguments":{"review_id":"review_00000000000000000000000000000001"}`, "no such review in this process. A review ends with the process that opened it"},
+		{`"name":"submit_review","arguments":{"review_id":"review_00000000000000000000000000000001","plan_id":"plan_1"}`, "no such review in this process. A review ends with the process that opened it"},
 	} {
 		s.send(`{"jsonrpc":"2.0","id":` + strconv.Itoa(id+3) + `,"method":"tools/call","params":{` + tc.call + `}}`)
 		answer := s.receive()
@@ -602,7 +605,7 @@ func TestMCPClientConnects(t *testing.T) {
 		t.Errorf("the capabilities are %+v", c)
 	}
 	tools, err := cs.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 3 {
+	if err != nil || len(tools.Tools) != 6 {
 		t.Fatalf("the tools are %+v (%v)", tools, err)
 	}
 	// A call that is refused on this machine: the configuration has no

@@ -52,16 +52,25 @@ func through(t *testing.T, g *gateway, req context.Context, name string, argumen
 		if tool.name != name {
 			continue
 		}
-		work := tool.run
-		tool.run = func(ctx context.Context, args map[string]string) (answer, error) {
+		around := func(work func() (answer, error)) (answer, error) {
 			if before != nil {
 				before()
 			}
-			made, err := work(ctx, args)
+			made, err := work()
 			if after != nil {
 				after()
 			}
 			return made, err
+		}
+		if work := tool.run; work != nil {
+			tool.run = func(ctx context.Context, args map[string]string) (answer, error) {
+				return around(func() (answer, error) { return work(ctx, args) })
+			}
+		}
+		if work := tool.take; work != nil {
+			tool.take = func(ctx context.Context, raw []byte) (answer, error) {
+				return around(func() (answer, error) { return work(ctx, raw) })
+			}
 		}
 		res, err := tool.handler(g.life)(req, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: name, Arguments: raw}})
 		if err != nil {

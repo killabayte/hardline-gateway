@@ -40,7 +40,7 @@ func change(w http.ResponseWriter, r *http.Request) {
 	case "/2.0/user":
 		answer = `{"type": "user", "uuid": "` + account + `", "display_name": "` + remoteText + `"}`
 	case byName + "pullrequests/7":
-		answer = `{"type": "pullrequest", "id": 7, "state": "OPEN", "title": "A title", "summary": {"raw": "A description"}, "participants": [],
+		answer = `{"type": "pullrequest", "id": 7, "state": "OPEN", "title": "A title", "summary": {"raw": "A description"}, "author": {"uuid": "` + strangerID + `"}, "participants": [],
 			"source": {"branch": {"name": "feature/one"}, "commit": {"hash": "` + source[:12] + `"}, ` + inRepo + `},
 			"destination": {"branch": {"name": "main"}, "commit": {"hash": "` + target[:12] + `"}, ` + inRepo + `}}`
 	case byName + "commit/" + source[:12]:
@@ -128,7 +128,7 @@ func TestMCPOpensAReviewWithTheTokenOfItsConfiguration(t *testing.T) {
 	open := map[string]any{"repo": "trial", "change": "7"}
 
 	cs := connect()
-	if tools, err := cs.ListTools(ctx, nil); err != nil || len(tools.Tools) != 3 {
+	if tools, err := cs.ListTools(ctx, nil); err != nil || len(tools.Tools) != 6 {
 		t.Fatalf("the tools are %+v (%v)", tools, err)
 	}
 	// Until a review is asked for, neither the Keychain nor the forge is.
@@ -179,11 +179,27 @@ func TestMCPOpensAReviewWithTheTokenOfItsConfiguration(t *testing.T) {
 	if kept.loads != loads || loads != 2 || len(kept.opened) != 2 || kept.opened[0] != location || kept.opened[1] != location {
 		t.Errorf("the Keychain was read %d times, then %d, at %v", loads, kept.loads, kept.opened)
 	}
+	// A draft is previewed and submitted in dry-run, with that same token.
+	if text, failed := call(cs, "set_draft", map[string]any{"review_id": opened.Review, "comments": []any{map[string]any{"body": "why?"}}, "decision": "keep"}); failed {
+		t.Fatalf("set_draft: %s", text)
+	}
+	var shown struct {
+		Plan string `json:"plan_id"`
+	}
+	if text, failed := call(cs, "show_draft", map[string]any{"review_id": opened.Review}); failed || json.Unmarshal([]byte(text), &shown) != nil || shown.Plan == "" {
+		t.Fatalf("show_draft: %s", text)
+	}
+	if text, failed := call(cs, "submit_review", map[string]any{"review_id": opened.Review, "plan_id": shown.Plan}); failed || !strings.Contains(text, `"steps":[{"step":1,"kind":"comment","outcome":"simulated"}]`) {
+		t.Errorf("submit_review: %s", text)
+	}
+	if kept.loads != loads {
+		t.Errorf("the Keychain was read %d times, then %d", loads, kept.loads)
+	}
 	// Every request went to the origin, as a GET, in the name of the
 	// program and with this token.
 	requests := fixture.Requests()
-	if len(requests) != 1+11+11 {
-		t.Errorf("%d requests for two reviews", len(requests))
+	if len(requests) != 1+11+11+4 {
+		t.Errorf("%d requests for two reviews and a submission", len(requests))
 	}
 	for _, r := range requests {
 		if r.Method != "GET" || r.Host != "api.bitbucket.org" || r.ServerName != "api.bitbucket.org" || r.Authorization != "Bearer "+marker {

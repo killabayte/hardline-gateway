@@ -18,6 +18,7 @@ func (p *program) serving(cfg *config.Config) mcpserver.Options {
 		Version:     version,
 		Config:      cfg,
 		ValidChange: bitbucket.ValidChange,
+		Plan:        bitbucket.Plan,
 		Connect: func(ctx context.Context) (mcpserver.Forge, error) {
 			token, _, err := p.token(ctx, cfg)
 			if err != nil {
