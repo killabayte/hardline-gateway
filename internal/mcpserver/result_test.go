@@ -132,6 +132,7 @@ func TestTextOfAFailure(t *testing.T) {
 		"as many reviews as may be":                                   {review.ErrFull, textFull},
 		"as much content as may be":                                   {review.ErrContent, textContent},
 		"too many files":                                              {review.ErrManyFiles, textManyFiles},
+		"a discussion that is too long":                               {review.ErrLongTalk, textLongTalk},
 		"a part that fits no answer":                                  {review.ErrWide, textWide},
 		"no handle":                                                   {review.ErrHandle, textInternal},
 		"a journal in use":                                            {&journal.Problem{Name: "REMOTE", Kind: journal.ErrBusy, Detail: "REMOTE"}, textJournalBusy},

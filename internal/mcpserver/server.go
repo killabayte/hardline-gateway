@@ -53,9 +53,10 @@ const (
 	resultLimit = 64 << 10
 	// protocolRoom is kept free of that for what the SDK adds to a result
 	// after a tool has returned it: the name and the version of the server
-	// and the type of the result. ownLimit is what a tool may fill.
+	// and the type of the result. ownLimit is what a tool may fill, which is
+	// exactly the rest.
 	protocolRoom = 1 << 10
-	ownLimit     = resultLimit - protocolRoom
+	ownLimit     = journal.MaxAnswer
 	// maxIdentity bounds the name and the version of the server as the SDK
 	// encodes them, with every escape. The other half of the room is more
 	// than the SDK puts around them.
@@ -147,7 +148,7 @@ func newGateway(life context.Context, o Options, random io.Reader) (*gateway, er
 		return nil, ErrIdentity
 	}
 	return &gateway{life: life, options: o, store: review.NewStore(review.Limits{
-		Reviews: maxReviews, Content: maxContent, Files: maxFiles,
+		Reviews: maxReviews, Content: maxContent, Files: maxFiles, Talk: journal.MaxTalk,
 		PatchPage: patchPage, ThreadPage: threadPage,
 		Body: maxBody, Title: maxTitle, Description: maxDescription, Name: maxName,
 		PatchFits: patchFits, ThreadsFit: threadsFit,

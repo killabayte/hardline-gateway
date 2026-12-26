@@ -543,8 +543,12 @@ func (h Header) check() error {
 		}
 	}
 	// A discussion without a comment has a page as well.
-	if c.Files > MaxFiles || c.Pages == 0 || c.PagesDelivered > c.Pages || c.PatchesDelivered > c.Files || c.UnreadFiles > c.Files-c.PatchesDelivered || c.FilesWithGaps > c.Files ||
+	if c.Files > MaxFiles || c.Pages > MaxTalk || c.Pages == 0 || c.PagesDelivered > c.Pages || c.PatchesDelivered > c.Files || c.UnreadFiles > c.Files-c.PatchesDelivered || c.FilesWithGaps > c.Files ||
 		c.Complete != (c.FilesWithGaps == 0 && c.PatchesDelivered == c.Files && c.DiscussionCaptured && c.PagesDelivered == c.Pages) {
+		return bad
+	}
+	// The numbers are in their bounds here.
+	if h.Opening() > MaxAnswer {
 		return bad
 	}
 	return nil

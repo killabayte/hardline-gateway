@@ -35,6 +35,7 @@ const (
 	textFull              = "this server holds as many reviews as it may. The owner starts the MCP server again to open more"
 	textContent           = "this server holds as much captured content as it may. The owner starts the MCP server again to open more"
 	textManyFiles         = "the change has more files than this release reviews"
+	textLongTalk          = "the discussion is longer than this release reviews"
 	textWide              = "the review is larger than one answer of this release may be"
 	textResultWide        = "the answer is larger than one answer of this release may be. Nothing was recorded as delivered"
 
@@ -99,6 +100,8 @@ func textOf(err error) string {
 		return textContent
 	case errors.Is(err, review.ErrManyFiles):
 		return textManyFiles
+	case errors.Is(err, review.ErrLongTalk):
+		return textLongTalk
 	case errors.Is(err, review.ErrWide):
 		return textWide
 	default:

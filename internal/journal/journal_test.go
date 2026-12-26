@@ -456,8 +456,26 @@ func TestAPlanThatCannotHaveBeenAdmitted(t *testing.T) {
 		"every grant that there is": {func(h *Header) {
 			h.Plan.Grants = []string{"approve", "comment", "decline", "request_changes", "withdraw_approval", "withdraw_request_changes"}
 		}, true},
-		"as many files as a review takes": {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 200, 200 }, true},
-		"one file more":                   {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 201, 201 }, false},
+		"as many files as can be opened":   {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 166, 166 }, true},
+		"one file more than can be opened": {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 167, 167 }, false},
+		"200 files that were read":         {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 200, 200 }, false},
+		"200 files without a patch": {func(h *Header) {
+			h.Plan.Steps = h.Plan.Steps[:1]
+			h.Coverage = Coverage{Files: 200, DiscussionCaptured: true, Pages: 1}
+		}, true},
+		"201 files without a patch": {func(h *Header) {
+			h.Plan.Steps = h.Plan.Steps[:1]
+			h.Coverage = Coverage{Files: 201, DiscussionCaptured: true, Pages: 1}
+		}, false},
+		"100 files": {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 100, 100 }, true},
+		"100 files on a long branch": {func(h *Header) {
+			h.Coverage.Files, h.Coverage.PatchesDelivered = 100, 100
+			h.Plan.Pin.SourceBranch = strings.Repeat("b", 16000)
+		}, false},
+		"as long a discussion as can be": {func(h *Header) { h.Coverage.Pages, h.Coverage.PagesDelivered = 1000, 1000 }, true},
+		"one page more":                  {func(h *Header) { h.Coverage.Pages, h.Coverage.PagesDelivered = 1001, 1001 }, false},
+		"two million pages":              {func(h *Header) { h.Coverage.Pages, h.Coverage.PagesDelivered = 2_000_000, 2_000_000 }, false},
+		"one file more":                  {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 201, 201 }, false},
 		"ten of the longest texts": {func(h *Header) {
 			texts(slices.Repeat([]string{strings.Repeat("x", MaxText)}, 10)...)(h)
 			h.Plan.Disclosure = false

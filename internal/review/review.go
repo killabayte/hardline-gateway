@@ -21,6 +21,8 @@ var (
 	ErrContent = errors.New("this process holds as much captured content as it may")
 	// ErrManyFiles: the change has more files than one review takes.
 	ErrManyFiles = errors.New("the change has more files than one review takes")
+	// ErrLongTalk: the discussion has more pages than one review takes.
+	ErrLongTalk = errors.New("the discussion has more pages than one review takes")
 	// ErrWide: a part of the review that has to go in one answer does not
 	// fit one.
 	ErrWide = errors.New("a part of the review is larger than one answer may be")

@@ -21,6 +21,8 @@ type Limits struct {
 	Content int
 	// Files is how many changed files one review takes.
 	Files int
+	// Talk is how many pages the discussion of one review takes.
+	Talk int
 	// PatchPage is how much patch text one page has, and ThreadPage how
 	// much text the comments of one page have together.
 	PatchPage  int
@@ -355,6 +357,9 @@ func (b *builder) discuss(ctx context.Context, r *Review, set forge.ThreadSet) e
 		return ErrWide
 	}
 	r.talk = append(r.talk, page)
+	if len(r.talk) > b.limits.Talk {
+		return ErrLongTalk
+	}
 
 	var err error
 	if r.talkNext, r.talkAt, err = b.cursors(kindThreadsPage, len(r.talk)); err != nil {

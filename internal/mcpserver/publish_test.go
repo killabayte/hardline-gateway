@@ -460,6 +460,65 @@ func TestTheWidthOfAPlanIsThatOfItsPreview(t *testing.T) {
 	}
 }
 
+// What the journal counts for the answer that opened a review is that
+// answer with everything at its least that a record does not show.
+func TestTheLeastAnswerThatOpensAReview(t *testing.T) {
+	if ownLimit != resultLimit-protocolRoom {
+		t.Errorf("a tool may fill %d bytes of %d, of which %d are kept", ownLimit, resultLimit, protocolRoom)
+	}
+	g, _ := publisherOf(t, &recording{})
+	id, _ := reviewOf(t, g)
+	r, _ := g.store.Review(id)
+	for _, c := range []review.Coverage{
+		{Files: 0, Discussion: review.Discussion{Pages: 1}},
+		{Files: 200, WithGaps: 200, Discussion: review.Discussion{Pages: 1000, Cut: true}},
+		{Files: 12, WithGaps: 3, PatchesDelivered: 4, Unread: make([]string, 5), Discussion: review.Discussion{Pages: 20}},
+		{Files: 160, PatchesDelivered: 160, Discussion: review.Discussion{Pages: 1}},
+	} {
+		for _, branch := range []string{"b", `<"\\é\n`, strings.Repeat("b", 5000)} {
+			for _, base := range []string{"", "abc"} {
+				r.Pin.SourceBranch, r.Pin.Base = branch, base
+				terms := r.Terms()
+				h := journal.Header{Alias: terms.Alias, Coverage: journal.Coverage{
+					Files: c.Files, FilesWithGaps: c.WithGaps, PatchesDelivered: c.PatchesDelivered, UnreadFiles: len(c.Unread),
+					DiscussionCaptured: !c.Discussion.Cut, Pages: c.Discussion.Pages, PagesDelivered: 1,
+				}, Plan: journal.Plan{Actor: r.Actor, Pin: r.Pin, Verdict: r.Verdict, Mode: terms.Mode, Grants: terms.Grants}}
+
+				out := opened(r)
+				out.Title, out.Description, out.Author, out.Files = "", "", nil, []fileOut{}
+				at := c
+				at.PatchesDelivered, at.Unread, at.Complete = 0, []string{}, false
+				for i := range c.Files {
+					one := fileOut{FileID: r.Files[0].ID, Status: string(forge.Added), NewPath: "x", Gaps: []string{}}
+					if i < c.WithGaps {
+						one.Gaps = gapsOf([]forge.Gap{forge.NoPatch})
+					}
+					if i < c.PatchesDelivered+len(c.Unread) {
+						one.Pages, at.Unread = 1, append(at.Unread, one.FileID)
+					}
+					out.Files = append(out.Files, one)
+				}
+				out.Coverage = coverageOf(at)
+				_, size, err := result(out)
+				if err != nil || size != h.Opening() {
+					t.Errorf("%+v on %.10q: the least answer has %d bytes, and the journal counts %d (%v)", c, branch, size, h.Opening(), err)
+				}
+			}
+		}
+	}
+	// No status and no gap has a shorter name.
+	for gap, name := range fileGaps {
+		if len(name) < len("no_patch") {
+			t.Errorf("the gap %d has the name %q", gap, name)
+		}
+	}
+	for _, status := range []forge.Status{forge.Added, forge.Removed, forge.Modified, forge.Renamed} {
+		if len(status) < len(forge.Added) {
+			t.Errorf("the status %q", status)
+		}
+	}
+}
+
 // The widest result that a submission can have fits an answer: as many steps
 // as a plan has, with the longest identities, and everything to say of them.
 func TestTheWidestSubmissionFits(t *testing.T) {
