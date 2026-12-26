@@ -84,7 +84,7 @@ func (h *held) Inspect(_ context.Context, change forge.ChangeRef, _ string) (for
 	return forge.State{Verdict: forge.VerdictNone, Meta: forge.Meta{Author: forge.Account{ID: "{99999999-8888-7777-6666-555555555555}"}}, Pin: forge.Pin{
 		Repo: change.Repo, Change: change.Change,
 		Source: strings.Repeat("a", 40), Destination: strings.Repeat("b", 40),
-		SourceBranch: "feature", TargetBranch: "main",
+		SourceBranch: "feature", TargetBranch: "main", Semantics: forge.Topic,
 	}}, nil
 }
 

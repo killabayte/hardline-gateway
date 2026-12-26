@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/killabayte/hardline-gateway/internal/forge"
+	"github.com/killabayte/hardline-gateway/internal/journal"
 	"github.com/killabayte/hardline-gateway/internal/review"
 )
 
@@ -131,8 +132,14 @@ func TestTextOfAFailure(t *testing.T) {
 		"as many reviews as may be":                                   {review.ErrFull, textFull},
 		"as much content as may be":                                   {review.ErrContent, textContent},
 		"too many files":                                              {review.ErrManyFiles, textManyFiles},
+		"a discussion that is too long":                               {review.ErrLongTalk, textLongTalk},
 		"a part that fits no answer":                                  {review.ErrWide, textWide},
 		"no handle":                                                   {review.ErrHandle, textInternal},
+		"a journal in use":                                            {&journal.Problem{Name: "REMOTE", Kind: journal.ErrBusy, Detail: "REMOTE"}, textJournalBusy},
+		"a journal without room":                                      {&journal.Problem{Name: "REMOTE", Kind: journal.ErrFull, Detail: "REMOTE"}, textJournalFull},
+		"a damaged journal":                                           {&journal.Problem{Name: "REMOTE", Kind: journal.ErrDamaged, Detail: "REMOTE"}, textJournal},
+		"a journal that cannot be used":                               {&journal.Problem{Name: "REMOTE", Kind: journal.ErrUnusable, Detail: "REMOTE"}, textJournal},
+		"an open step":                                                {&review.UnresolvedError{Submission: "submission_x", Step: 3}, textUnresolved + "submission_x, step 3"},
 		"any other failure":                                           {hostile, textInternal},
 		"a fixed text that is no refusal":                             {fixed("the fixed text"), textInternal},
 		"the cancelling of a context":                                 {context.Canceled, textInternal},

@@ -2,12 +2,11 @@ package review
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/killabayte/hardline-gateway/internal/forge"
+	"github.com/killabayte/hardline-gateway/internal/journal"
 )
 
 // The reasons why a plan is not submitted. Their texts are written here and
@@ -31,69 +30,114 @@ var (
 	ErrPolicy = errors.New("the policy stands against the plan")
 )
 
-// Simulated is the outcome of a step that was not sent, because the
-// repository is in dry-run.
-const Simulated = "simulated"
+// UnresolvedError: an earlier submission for the change has a step whose
+// outcome nobody has established, and nothing else is submitted before
+// that. Both members come from the journal, which holds them to their form.
+type UnresolvedError struct {
+	Submission string
+	Step       int
+}
+
+func (*UnresolvedError) Error() string {
+	return "an earlier submission for the change has a step whose outcome is not established"
+}
 
 // Submission is what became of a submitted plan.
 type Submission struct {
-	PlanID string
-	Mode   string
-	// Steps are the kinds of the steps, in their order. The outcome of
-	// every one of them is Simulated.
-	Steps []forge.StepKind
-	// Shown is the preview that was submitted, with the coverage that the
-	// review had then.
+	journal.Submission
+	// Replayed: this is what became of the plan when it was submitted
+	// before, by this review or by another one. Nothing was done now.
+	Replayed bool
+	// Shown is the preview that the review submitted, with the coverage that
+	// it had then.
 	Shown Preview
 }
 
 // clone returns a submission that shares nothing with this one.
 func (s Submission) clone() Submission {
-	s.Steps, s.Shown = slices.Clone(s.Steps), s.Shown.clone()
+	s.Submission, s.Shown = s.Submission.Clone(), s.Shown.clone()
 	return s
 }
 
-// Against is what a submission is checked against.
+// Against is what a submission works with.
 type Against struct {
 	// Terms reads the configuration of the owner anew.
 	Terms func() (Terms, error)
 	// Source returns what reads the change, with the credential that the
 	// review was opened with.
 	Source func() (Source, error)
+	// Journal has the submissions of the user.
+	Journal *journal.Store
+	// Publisher returns what publishes, with the same credential. Nil:
+	// nothing is published, and no repository in live mode is submitted.
+	Publisher func() (Publisher, error)
 }
 
-// Simulate submits the plan with the identifier, which is the current
-// preview, for a repository in dry-run: it makes the checks that stand
-// before a publication, and sends nothing.
+// Submit submits the plan with the identifier, which is the current preview.
+// For a repository in dry-run it makes the checks that stand before a
+// publication and sends nothing. For one in live mode it publishes.
 //
-// The checks are, in this order: the plan is the current preview; the
-// configuration says what it said when the review was opened; the change is
-// open, with the same pin, author and verdict of the account; nothing in
-// the policy stands against the plan; and, for an approval, the discussion
-// is the captured one. Each is made once, and what is asked of the provider
-// is asked only when everything before it held.
+// A review is submitted once. The same plan gives the same submission again,
+// without a check, and every other one is refused. The journal of the change
+// is taken for the whole submission, and nobody else submits meanwhile. A
+// plan that was published by an earlier submission, or may have been, gives
+// that one back, in whatever process and for whatever review it was made.
+// While a step of an earlier submission has no established outcome, nothing
+// else is submitted for the change.
 //
-// Nothing is recorded before record is called. From then on the review is
-// submitted: the same plan gives the same submission again, without a
-// check, and every other one is refused. The caller has the draft of the
-// review by Begin.
-func (r *Review) Simulate(ctx context.Context, plan string, against Against) (made Submission, record func(), err error) {
-	if r.terms.Mode != ModeDryRun {
+// Then the checks are made, in this order: the configuration says what it
+// said when the review was opened; the change is open, with the same pin,
+// author and verdict of the account; nothing in the policy stands against
+// the plan; and, for an approval, the discussion is the captured one. What
+// is asked of the provider is asked only when everything before it held.
+//
+// A simulation closes the review when record is called. Whatever was, or may
+// have been, published closes it at once, whether or not anybody hears of
+// it, and record does nothing then. The caller has the draft of the review
+// by Begin.
+func (r *Review) Submit(ctx context.Context, plan string, against Against) (made Submission, record func(), err error) {
+	live := r.terms.Mode == ModeLive
+	if !live && r.terms.Mode != ModeDryRun || live && against.Publisher == nil {
 		return Submission{}, nil, ErrLive
 	}
 	if r.submission != nil {
 		if r.submission.PlanID != plan {
 			return Submission{}, nil, ErrOtherPlan
 		}
-		return r.submission.clone(), func() {}, nil
+		again := r.submission.clone()
+		again.Replayed = true
+		return again, func() {}, nil
 	}
 	if r.current == nil || r.current.PlanID != plan {
 		return Submission{}, nil, ErrNotCurrent
 	}
-
 	if err := gaveUp(ctx); err != nil {
 		return Submission{}, nil, err
 	}
+
+	header := journal.Header{Plan: r.plan(slices.Clone(r.current.Steps)), Alias: r.terms.Alias, Author: r.Author.ID}
+	change, err := against.Journal.Open(header.Plan.Key())
+	if err != nil {
+		return Submission{}, nil, err
+	}
+	defer change.Close()
+	// What the review shows from now on is its own preview, with its own
+	// handles, also where the submission is that of another one.
+	shown := r.current.clone()
+	shown.Submitted, shown.Coverage = true, r.Coverage()
+	closes := func(s journal.Submission, replayed bool) Submission {
+		made := Submission{Submission: s, Replayed: replayed, Shown: shown}
+		kept := made.clone()
+		r.submission = &kept
+		return made
+	}
+	if earlier, ok := change.History().Protected(plan); ok {
+		return closes(earlier, true), func() {}, nil
+	}
+	if earlier, step, ok := change.History().Unresolved(); ok {
+		return Submission{}, nil, &UnresolvedError{Submission: earlier.ID, Step: step}
+	}
+
 	terms, err := against.Terms()
 	if err != nil {
 		return Submission{}, nil, err
@@ -101,96 +145,50 @@ func (r *Review) Simulate(ctx context.Context, plan string, against Against) (ma
 	if !terms.same(r.terms) {
 		return Submission{}, nil, ErrTerms
 	}
-
 	from, err := against.Source()
 	if err != nil {
 		return Submission{}, nil, err
 	}
+	if _, err := r.look(ctx, from, r.Verdict); err != nil {
+		return Submission{}, nil, err
+	}
+	if len(objections(terms, r.draft, r.Authorship(), r.Verdict, shown.Coverage)) > 0 {
+		return Submission{}, nil, ErrPolicy
+	}
+	if r.draft.Decision == forge.Approve {
+		if _, err := r.undisturbed(ctx, from, nil); err != nil {
+			return Submission{}, nil, err
+		}
+	}
 	if err := gaveUp(ctx); err != nil {
 		return Submission{}, nil, err
 	}
-	state, err := from.Inspect(ctx, r.on(), r.Actor)
-	if err != nil {
-		return Submission{}, nil, err
-	}
-	switch {
-	case state.Pin != r.Pin:
-		return Submission{}, nil, ErrPinMoved
-	case state.Meta.Author.ID != r.Author.ID:
-		return Submission{}, nil, ErrAuthorMoved
-	case state.Verdict != r.Verdict:
-		return Submission{}, nil, ErrVerdictMoved
-	}
 
-	shown := r.current.clone()
-	shown.Submitted, shown.Coverage = true, r.Coverage()
-	if len(objections(terms, r.draft, r.Authorship(), state.Verdict, shown.Coverage)) > 0 {
-		return Submission{}, nil, ErrPolicy
-	}
-
-	if r.draft.Decision == forge.Approve {
-		if err := gaveUp(ctx); err != nil {
-			return Submission{}, nil, err
-		}
-		now, err := from.Threads(ctx, r.on())
+	header.Coverage = recorded(shown.Coverage)
+	if live {
+		to, err := against.Publisher()
 		if err != nil {
 			return Submission{}, nil, err
 		}
-		if !now.Complete() || discussionPrint(now) != r.talkPrint {
-			return Submission{}, nil, ErrDiscussionMoved
+		done, err := r.publish(ctx, change, header, from, to)
+		if err != nil {
+			return Submission{}, nil, err
 		}
+		return closes(done, false), func() {}, nil
 	}
-	if err := gaveUp(ctx); err != nil {
+	if err := change.Simulate(header); err != nil {
 		return Submission{}, nil, err
 	}
-
-	made = Submission{PlanID: plan, Mode: terms.Mode, Shown: shown}
-	for _, step := range shown.Steps {
-		made.Steps = append(made.Steps, step.Kind)
-	}
+	made = Submission{Submission: change.Submission(), Shown: shown}
 	kept := made.clone()
 	return made, func() { r.submission = &kept }, nil
 }
 
-// discussionPrint is a digest of what a discussion says: of each comment
-// its identity, the comment that it answers, who wrote it, the text,
-// whether it is deleted or pending, its place, and whether its thread is
-// settled.
-//
-// It has no name that an account shows, no time and no order: a comment
-// that says the same as before is the same comment.
-func discussionPrint(set forge.ThreadSet) [sha256.Size]byte {
-	type settled struct {
-		forge.Comment
-		resolution forge.Resolution
+// recorded returns the facts of a coverage that mean something outside of
+// this process.
+func recorded(c Coverage) journal.Coverage {
+	return journal.Coverage{
+		Files: c.Files, FilesWithGaps: c.WithGaps, PatchesDelivered: c.PatchesDelivered, UnreadFiles: len(c.Unread),
+		DiscussionCaptured: c.Discussion.Complete(), Pages: c.Discussion.Pages, PagesDelivered: c.Discussion.Delivered, Complete: c.Complete,
 	}
-	var comments []settled
-	for _, thread := range set.Threads {
-		for _, comment := range thread.Comments {
-			comments = append(comments, settled{comment, thread.Resolution})
-		}
-	}
-	slices.SortFunc(comments, func(a, b settled) int { return strings.Compare(a.ID, b.ID) })
-
-	d := digest{sha256.New()}
-	flag := func(on bool) { d.number(map[bool]int64{true: 1}[on]) }
-	line := func(n *int64) {
-		if flag(n != nil); n != nil {
-			d.number(*n)
-		}
-	}
-	d.number(int64(len(comments)))
-	for _, c := range comments {
-		d.text(c.ID, c.Parent, c.Author.ID, c.Body, string(c.resolution))
-		flag(c.Deleted)
-		flag(c.Pending)
-		if flag(c.Inline != nil); c.Inline != nil {
-			d.text(c.Inline.Path)
-			line(c.Inline.From)
-			line(c.Inline.To)
-			line(c.Inline.StartFrom)
-			line(c.Inline.StartTo)
-		}
-	}
-	return [sha256.Size]byte(d.Sum(nil))
 }

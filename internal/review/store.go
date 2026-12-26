@@ -21,6 +21,8 @@ type Limits struct {
 	Content int
 	// Files is how many changed files one review takes.
 	Files int
+	// Talk is how many pages the discussion of one review takes.
+	Talk int
 	// PatchPage is how much patch text one page has, and ThreadPage how
 	// much text the comments of one page have together.
 	PatchPage  int
@@ -247,7 +249,7 @@ func (s *Store) build(ctx context.Context, captured Captured) (*Review, error) {
 
 	r.Actor, r.Verdict = b.keep(captured.Actor), captured.Verdict
 	r.terms, r.terms.Grants = captured.Terms, slices.Clone(captured.Terms.Grants)
-	r.talkPrint = discussionPrint(captured.Discussion)
+	r.talkPrint, r.patchPrint = discussionPrint(captured.Discussion), comparisonPrint(captured.Comparison)
 	r.draft.Decision = forge.Keep
 
 	for _, change := range captured.Comparison.Files {
@@ -264,6 +266,10 @@ func (s *Store) build(ctx context.Context, captured Captured) (*Review, error) {
 			for _, page := range f.pages {
 				b.size += len(page.Text)
 			}
+		}
+		// Whatever else a file without a page is, it says that it has none.
+		if len(f.pages) == 0 && len(f.Gaps) == 0 {
+			f.Gaps = []forge.Gap{forge.NoPatch}
 		}
 		if f.next, f.at, err = b.cursors(kindPatchPage, len(f.pages)); err != nil {
 			return nil, err
@@ -355,6 +361,9 @@ func (b *builder) discuss(ctx context.Context, r *Review, set forge.ThreadSet) e
 		return ErrWide
 	}
 	r.talk = append(r.talk, page)
+	if len(r.talk) > b.limits.Talk {
+		return ErrLongTalk
+	}
 
 	var err error
 	if r.talkNext, r.talkAt, err = b.cursors(kindThreadsPage, len(r.talk)); err != nil {

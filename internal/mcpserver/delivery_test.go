@@ -10,12 +10,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/killabayte/hardline-gateway/internal/bitbucket"
 	"github.com/killabayte/hardline-gateway/internal/config"
 	"github.com/killabayte/hardline-gateway/internal/forge"
+	"github.com/killabayte/hardline-gateway/internal/journal"
 	"github.com/killabayte/hardline-gateway/internal/review"
 )
 
@@ -41,7 +43,7 @@ func (s still) Inspect(_ context.Context, change forge.ChangeRef, _ string) (for
 	return forge.State{Pin: forge.Pin{
 		Repo: change.Repo, Change: change.Change,
 		Source: strings.Repeat("a", 40), Destination: strings.Repeat("b", 40),
-		SourceBranch: "feature", TargetBranch: "main",
+		SourceBranch: "feature", TargetBranch: "main", Semantics: forge.Topic,
 	}}, nil
 }
 
@@ -90,11 +92,16 @@ func gatewayFor(t *testing.T, life context.Context, checked chan<- struct{}, con
 		}
 		return true
 	}
-	g, err := newGateway(life, Options{Version: "test", Config: boundConfig(t), ValidChange: valid, Plan: bitbucket.Plan, Connect: connect}, rand.Reader)
+	g, err := newGateway(life, Options{Version: "test", Config: boundConfig(t), ValidChange: valid, Plan: bitbucket.Plan, Connect: connect, Journal: journalIn(t.TempDir())}, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return g
+}
+
+// journalIn returns the submissions that are kept below a directory.
+func journalIn(dir string) *journal.Store {
+	return journal.New(func() (string, error) { return filepath.Join(dir, "journal"), nil }, rand.Reader, time.Now)
 }
 
 // called calls a tool of the gateway as the server does, and returns the

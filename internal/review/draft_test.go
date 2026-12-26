@@ -3,12 +3,14 @@ package review_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/killabayte/hardline-gateway/internal/forge"
+	"github.com/killabayte/hardline-gateway/internal/journal"
 	"github.com/killabayte/hardline-gateway/internal/review"
 )
 
@@ -537,33 +539,35 @@ func TestWhatAReviewKeepsIsItsOwn(t *testing.T) {
 		terms := r.Terms()
 		terms.Grants[0] = "decline"
 
-		n := nowOf(r)
-		made, record, err := r.Simulate(context.Background(), want, n.against())
-		if err != nil || !slices.Equal(made.Steps, []forge.StepKind{forge.StepComment}) || made.Shown.Steps[0].Body != first || made.Shown.Coverage.Unread[0] == "x" {
+		n := nowOf(t, r)
+		made, record, err := r.Submit(context.Background(), want, n.against())
+		whole := func(s review.Submission) bool {
+			return slices.Equal(kinds(s), []forge.StepKind{forge.StepComment}) && s.Plan.Steps[0].Body == first && s.Plan.Grants[0] != "decline" &&
+				s.Steps[0].Outcome == journal.Simulated && s.Shown.Steps[0].Body == first && s.Shown.Coverage.Unread[0] != "x"
+		}
+		if err != nil || !whole(made) {
 			t.Fatalf("disclosure %v: after a preview was changed: %+v, %v", disclosure, made, err)
 		}
 		// The same with what a submission returns, before and after it is
 		// recorded, and with what its replay and its preview return.
-		spoil := func(steps []forge.StepKind, shown review.Preview) {
-			if len(steps) > 0 {
-				steps[0] = forge.StepApprove
-			}
-			shown.Steps[0], shown.Coverage.Unread[0] = approval, "x"
+		spoil := func(s review.Submission) {
+			s.Steps[0].Outcome, s.Plan.Steps[0], s.Plan.Grants[0] = journal.Confirmed, approval, "decline"
+			s.Shown.Steps[0], s.Shown.Coverage.Unread[0] = approval, "x"
 		}
-		spoil(made.Steps, made.Shown)
+		spoil(made)
 		record()
-		spoil(made.Steps, made.Shown)
+		spoil(made)
 		for range 2 {
-			again, _, err := r.Simulate(context.Background(), want, n.against())
-			if err != nil || !slices.Equal(again.Steps, []forge.StepKind{forge.StepComment}) || again.Shown.Steps[0].Body != first || again.Shown.Coverage.Unread[0] == "x" {
+			again, _, err := r.Submit(context.Background(), want, n.against())
+			if err != nil || !whole(again) {
 				t.Errorf("disclosure %v: submitted again: %+v, %v", disclosure, again, err)
 			}
-			spoil(again.Steps, again.Shown)
+			spoil(again)
 			after := preview(t, r)
 			if after.Steps[0].Body != first || after.Coverage.Unread[0] == "x" {
 				t.Errorf("disclosure %v: the submitted preview is %+v", disclosure, after)
 			}
-			spoil(nil, after)
+			after.Steps[0], after.Coverage.Unread[0] = approval, "x"
 		}
 	}
 	// The reasons why a discussion is not whole, as a preview has them.
@@ -572,7 +576,7 @@ func TestWhatAReviewKeepsIsItsOwn(t *testing.T) {
 	shown, install, _ := r.Preview(plan)
 	install()
 	shown.Coverage.Discussion.Gaps[0] = forge.DetachedReply
-	made, _, err := r.Simulate(context.Background(), shown.PlanID, nowOf(r).against())
+	made, _, err := r.Submit(context.Background(), shown.PlanID, nowOf(t, r).against())
 	if err != nil || made.Shown.Coverage.Discussion.Gaps[0] != forge.MoreComments {
 		t.Errorf("the gaps are %v (%v)", made.Shown.Coverage.Discussion.Gaps, err)
 	}
@@ -586,7 +590,10 @@ func TestReplacingADraft(t *testing.T) {
 	draft := draftOf(forge.Keep, "s", "a")
 	submit := func(id string) error {
 		t.Helper()
-		_, _, err := r.Simulate(context.Background(), id, review.Against{Terms: func() (review.Terms, error) { return review.Terms{}, errStop }})
+		_, _, err := r.Submit(context.Background(), id, review.Against{
+			Terms:   func() (review.Terms, error) { return review.Terms{}, errStop },
+			Journal: storeIn(filepath.Join(t.TempDir(), "journal"), quick{}),
+		})
 		return err
 	}
 	// errStop is what a submission meets that passed the check of its plan.

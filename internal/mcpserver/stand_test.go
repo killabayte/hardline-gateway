@@ -24,6 +24,7 @@ import (
 	"github.com/killabayte/hardline-gateway/internal/config"
 	"github.com/killabayte/hardline-gateway/internal/credential"
 	"github.com/killabayte/hardline-gateway/internal/forge"
+	"github.com/killabayte/hardline-gateway/internal/journal"
 	"github.com/killabayte/hardline-gateway/internal/mcpserver"
 	"github.com/killabayte/hardline-gateway/internal/review"
 )
@@ -246,6 +247,8 @@ type session struct {
 	// connects counts how often the credential was asked for.
 	wire     *lockedBuffer
 	connects atomic.Int32
+	// journals is the directory of the submissions.
+	journals string
 	// connect, when a test sets it, takes the place of the connection to
 	// the stand.
 	connect func(context.Context) (mcpserver.Forge, error)
@@ -288,12 +291,13 @@ func startVersion(t *testing.T, st *stand, cfg *config.Config, random io.Reader,
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &session{t: t, stand: st, wire: &lockedBuffer{}}
+	s := &session{t: t, stand: st, wire: &lockedBuffer{}, journals: filepath.Join(t.TempDir(), "journal")}
 	server, err := mcpserver.NewWith(context.Background(), mcpserver.Options{
 		Version:     version,
 		Config:      cfg,
 		ValidChange: bitbucket.ValidChange,
 		Plan:        bitbucket.Plan,
+		Journal:     journal.New(func() (string, error) { return s.journals, nil }, &counting{}, time.Now),
 		Connect: func(ctx context.Context) (mcpserver.Forge, error) {
 			s.connects.Add(1)
 			if s.connect != nil {

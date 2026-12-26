@@ -61,7 +61,7 @@ func (b *bench) typed(keys string) (code int, stdout, stderr, shown string) {
 	}()
 
 	var out, errs shared
-	p := &program{stdin: input, stdout: &out, stderr: &errs, network: b.forge.Network, keychain: b.vaults.open}
+	p := &program{stdin: input, stdout: &out, stderr: &errs, network: b.forge.Network, keychain: b.vaults.open, journal: noJournal}
 	done := make(chan int, 1)
 	go func() { done <- p.run([]string{"auth", "--config", b.path}) }()
 

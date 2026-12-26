@@ -48,6 +48,19 @@ func ParseAction(name string) (Action, error) {
 	return "", &UnknownActionError{Name: name}
 }
 
+// Admits reports whether a configuration of this release can have an account
+// and a repository like these, both bound, with exactly those grants. It
+// goes by the rules that a file is read by.
+func Admits(provider, actor, alias, name, id string, mode Mode, grants []string) bool {
+	store, inMode := CredentialEnv, string(mode)
+	_, err := build(&rawFile{
+		account:         &rawAccount{provider: &provider, credential: &store, actorID: &actor},
+		hasRepositories: true,
+		repositories:    []rawRepository{{alias: alias, repository: &name, repositoryID: &id, mode: &inMode, allow: &grants}},
+	})
+	return err == nil && actor != "" && id != ""
+}
+
 // Mode says whether a submission for a repository reaches the forge.
 type Mode string
 

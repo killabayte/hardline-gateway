@@ -9,6 +9,8 @@ import (
 	"io/fs"
 	"os"
 	"syscall"
+
+	"github.com/killabayte/hardline-gateway/internal/privacy"
 )
 
 const supported = true
@@ -35,7 +37,7 @@ func readPrivate(path string) ([]byte, error) {
 	case errors.Is(err, syscall.ELOOP):
 		return refuse("is a symbolic link", "Put the configuration file itself at this path.", err)
 	case err != nil:
-		return refuse("cannot be opened ("+reason(err)+")", "", err)
+		return refuse("cannot be opened ("+privacy.Reason(err)+")", "", err)
 	}
 	defer f.Close()
 
@@ -44,7 +46,7 @@ func readPrivate(path string) ([]byte, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
 	if err != nil {
-		return refuse("cannot be read ("+reason(err)+")", "", err)
+		return refuse("cannot be read ("+privacy.Reason(err)+")", "", err)
 	}
 	if len(data) > maxSize {
 		return refuse("is larger than 1 MiB", "", nil)
@@ -53,31 +55,22 @@ func readPrivate(path string) ([]byte, error) {
 }
 
 // exposure says in what way the open file is not a private file of the
-// current user, and what to do about it. The problem is empty for a regular
-// file that the current user owns, that has no permission for anyone else
-// and that has no access control list.
+// current user, and what to do about it. The problem is empty for one that
+// is.
 func exposure(f *os.File) (problem, fix string) {
-	info, err := f.Stat()
-	if err != nil {
-		return "cannot be checked (" + reason(err) + ")", ""
+	switch problem := privacy.File(f, currentUID()); problem {
+	case "", privacy.NotRegular:
+		return problem, ""
+	case privacy.NotOwned:
+		return problem, "Hardline reads only a configuration that its own user owns."
+	case privacy.HasList:
+		return problem, "Look at the list with ls -le, then remove it: chmod -N"
+	default:
+		if privacy.IsOpen(problem) {
+			return problem, "Check its content, then make it private: chmod 600"
+		}
+		return problem, ""
 	}
-	if !info.Mode().IsRegular() {
-		return "is not a regular file", ""
-	}
-	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != currentUID() {
-		return "is not owned by the current user", "Hardline reads only a configuration that its own user owns."
-	}
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return fmt.Sprintf("is open to other users (mode %04o)", perm), "Check its content, then make it private: chmod 600"
-	}
-	listed, err := hasACL(f)
-	if err != nil {
-		return "cannot be checked for an access control list (" + reason(err) + ")", ""
-	}
-	if listed {
-		return "has an access control list, which can open it to other users", "Look at the list with ls -le, then remove it: chmod -N"
-	}
-	return "", ""
 }
 
 // lockDir takes an exclusive lock on the directory of the configuration and
@@ -100,14 +93,4 @@ func lockDir(dir string) (unlock func(), err error) {
 		return nil, fmt.Errorf("cannot lock the configuration directory %s: %w", dir, err)
 	}
 	return func() { d.Close() }, nil
-}
-
-// reason returns the cause of a file error without the path, which the
-// caller states itself.
-func reason(err error) string {
-	var pe *fs.PathError
-	if errors.As(err, &pe) {
-		return pe.Err.Error()
-	}
-	return err.Error()
 }

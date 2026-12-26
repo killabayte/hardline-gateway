@@ -1,35 +1,31 @@
 package review
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/hex"
 	"errors"
-	"hash"
 	"slices"
-	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/killabayte/hardline-gateway/internal/forge"
+	"github.com/killabayte/hardline-gateway/internal/journal"
 )
 
 const (
 	// MaxComments is how many comments one draft has at most, the summary
 	// among them.
-	MaxComments = 10
+	MaxComments = journal.MaxComments
 	// MaxText is how many bytes of UTF-8 one text of a draft has at most,
 	// before the footer.
-	MaxText = 4 << 10
+	MaxText = journal.MaxText
 	// Footer says in every published text who wrote it, where the owner has
 	// not switched that off.
-	Footer = "Reviewed with an AI agent on behalf of the account owner."
-	// ModeDryRun is the mode in which a submission is simulated.
-	ModeDryRun = "dry-run"
+	Footer = journal.Footer
+	// ModeDryRun is the mode in which a submission is simulated, and ModeLive
+	// the one in which it is published.
+	ModeDryRun = journal.DryRun
+	ModeLive   = journal.Live
 
 	// The grants that this release knows how to use.
-	grantComment = "comment"
-	grantApprove = "approve"
+	grantComment = journal.GrantComment
+	grantApprove = journal.GrantApprove
 )
 
 // The failures of an operation on a draft. Their texts are written here and
@@ -65,25 +61,10 @@ type Terms struct {
 func (t Terms) same(as Terms) bool {
 	return t.Location == as.Location && t.Provider == as.Provider && t.Credential == as.Credential && t.Actor == as.Actor &&
 		t.Alias == as.Alias && t.Repo == as.Repo && t.Mode == as.Mode && t.Disclosure == as.Disclosure &&
-		slices.Equal(sorted(t.Grants), sorted(as.Grants))
+		slices.Equal(journal.Sorted(t.Grants), journal.Sorted(as.Grants))
 }
 
 func (t Terms) grant(action string) bool { return slices.Contains(t.Grants, action) }
-
-func sorted(names []string) []string {
-	names = slices.Clone(names)
-	slices.Sort(names)
-	return names
-}
-
-// shows reports whether a reader sees the character: a letter, a digit, a
-// sign or a symbol. Space, control and formatting characters show nothing,
-// and neither do marks without what they stand on, nor the letters and the
-// one symbol that Unicode has for an empty place.
-func shows(r rune) bool {
-	const brailleBlank = '\u2800'
-	return unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) && !unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) && r != brailleBlank
-}
 
 // NewDraft returns the draft with those texts, exactly as they are. A
 // summary that is nil is none. A text that is given has to have a character
@@ -113,7 +94,7 @@ func check(draft forge.Draft) error {
 		return ErrDraftCount
 	}
 	for _, text := range texts {
-		if len(text) > MaxText || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || !strings.ContainsFunc(text, shows) {
+		if !journal.ValidText(text) {
 			return ErrDraftText
 		}
 	}
@@ -124,18 +105,14 @@ func check(draft forge.Draft) error {
 }
 
 // rendered returns the draft with the texts as they are published: with the
-// footer under every one of them, or word for word as they were given. What
-// a text says itself makes no difference.
+// footer under every one of them, or word for word as they were given.
 func rendered(draft forge.Draft, disclosure bool) forge.Draft {
-	if !disclosure {
-		return draft
-	}
 	out := forge.Draft{Decision: draft.Decision}
 	for _, body := range draft.Comments {
-		out.Comments = append(out.Comments, body+"\n\n"+Footer)
+		out.Comments = append(out.Comments, journal.Published(body, disclosure))
 	}
 	if draft.Summary != "" {
-		out.Summary = draft.Summary + "\n\n" + Footer
+		out.Summary = journal.Published(draft.Summary, disclosure)
 	}
 	return out
 }
@@ -254,6 +231,13 @@ func (r *Review) Terms() Terms {
 	return terms
 }
 
+// Fits reports whether an answer has room for the preview of those steps.
+// Of no steps it is the preview of the empty draft, which every review
+// begins with. The journal goes by the same rule.
+func (r *Review) Fits(steps []forge.Step) bool {
+	return journal.Header{Alias: r.terms.Alias, Plan: r.plan(steps)}.Fits()
+}
+
 // Replace returns what puts the draft in the place of the one that the
 // review has, whole, and forgets the preview, also where the two are equal.
 // Nothing has changed before that is called. fits says whether an answer
@@ -305,7 +289,7 @@ func (r *Review) Preview(plan Planner) (preview Preview, install func(), err err
 	if len(preview.Objections) > 0 {
 		return preview, func() { r.current = nil }, nil
 	}
-	preview.PlanID = planID(r.terms, r.Pin, r.Verdict, want)
+	preview.PlanID = r.plan(want).ID()
 	kept := preview.clone()
 	return preview, func() { r.current = &kept }, nil
 }
@@ -315,58 +299,13 @@ func (r *Review) on() forge.ChangeRef {
 	return forge.ChangeRef{Repo: r.Pin.Repo, Change: r.Pin.Change}
 }
 
-// planKind begins the identifier of a plan, and PlanWidth is its length.
-const (
-	planKind  = "plan_"
-	PlanWidth = len(planKind) + 2*sha256.Size
-)
+// PlanWidth is the length of the identifier of a plan.
+const PlanWidth = journal.PlanWidth
 
-// planID names a plan by everything that it depends on: SHA-256 over
-//
-//	"hardline plan 1", the provider, the account,
-//	the pin: repository name and identity, change, source, destination,
-//	    source branch, target branch, semantics, base,
-//	the verdict that the account is expected to have,
-//	the mode, the number of grants, the grants in alphabetical order, the
-//	    disclosure as "on" or "off",
-//	the number of steps, and of each step its kind, the repository name and
-//	    identity, the change and the text.
-//
-// Every text is preceded by its length in bytes and every number stands
-// alone, each as eight bytes, the highest first. So no two different plans
-// are written alike.
-//
-// It has no handle of the review, no coverage, no time and nothing of the
-// process: the same plan has the same name in every process. That a plan
-// was previewed is known to the review and is not shown by its name.
-func planID(terms Terms, pin forge.Pin, verdict forge.Verdict, steps []forge.Step) string {
-	d := digest{sha256.New()}
-	d.text("hardline plan 1", terms.Provider, terms.Actor,
-		pin.Repo.Name, pin.Repo.ID, pin.Change, pin.Source, pin.Destination, pin.SourceBranch, pin.TargetBranch, string(pin.Semantics), pin.Base,
-		string(verdict), terms.Mode)
-	d.number(int64(len(terms.Grants)))
-	d.text(sorted(terms.Grants)...)
-	d.text(map[bool]string{true: "on", false: "off"}[terms.Disclosure])
-	d.number(int64(len(steps)))
-	for _, step := range steps {
-		d.text(string(step.Kind), step.On.Repo.Name, step.On.Repo.ID, step.On.Change, step.Body)
-	}
-	return planKind + hex.EncodeToString(d.Sum(nil))
-}
-
-// digest writes texts and numbers into a hash so that where one ends and
-// the next begins is a part of what is hashed.
-type digest struct{ hash.Hash }
-
-func (d digest) number(n int64) {
-	var bytes [8]byte
-	binary.BigEndian.PutUint64(bytes[:], uint64(n))
-	d.Write(bytes[:])
-}
-
-func (d digest) text(texts ...string) {
-	for _, text := range texts {
-		d.number(int64(len(text)))
-		d.Write([]byte(text))
+// plan returns the plan of those steps under the terms of the review.
+func (r *Review) plan(steps []forge.Step) journal.Plan {
+	return journal.Plan{
+		Provider: r.terms.Provider, Actor: r.terms.Actor, Pin: r.Pin, Verdict: r.Verdict,
+		Mode: r.terms.Mode, Grants: r.terms.Grants, Disclosure: r.terms.Disclosure, Steps: steps,
 	}
 }

@@ -6,10 +6,12 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/killabayte/hardline-gateway/internal/config"
 	"github.com/killabayte/hardline-gateway/internal/forge"
+	"github.com/killabayte/hardline-gateway/internal/journal"
 	"github.com/killabayte/hardline-gateway/internal/review"
 )
 
@@ -117,10 +119,18 @@ func draftArguments(raw []byte) (id string, draft forge.Draft, err error) {
 
 // The tools.
 
+// deed is what a call made at the desk of a review.
+type deed struct {
+	value any
+	// install is what to do once the result was handed over.
+	install func()
+	// stands: see answer.
+	stands bool
+}
+
 // atDesk runs work with the draft of a review, which no other call has
-// until the result of this one is settled. work returns the value of the
-// result and what to do once it was handed over.
-func (g *gateway) atDesk(id string, work func(*review.Review) (value any, install func(), err error)) (answer, error) {
+// until the result of this one is settled.
+func (g *gateway) atDesk(id string, work func(*review.Review) (deed, error)) (answer, error) {
 	r, ok := g.store.Review(id)
 	if !ok {
 		return answer{}, said(textNoReview)
@@ -135,15 +145,15 @@ func (g *gateway) atDesk(id string, work func(*review.Review) (value any, instal
 			end()
 		}
 	}()
-	value, install, err := work(r)
+	done, err := work(r)
 	if err != nil {
 		return answer{}, err
 	}
 	kept = true
-	return answer{value: value, settle: func(handed bool) {
+	return answer{value: done.value, stands: done.stands, settle: func(handed bool) {
 		defer end()
 		if handed {
-			install()
+			done.install()
 		}
 	}}, nil
 }
@@ -153,32 +163,34 @@ func (g *gateway) setDraft(_ context.Context, raw []byte) (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	return g.atDesk(id, func(r *review.Review) (any, func(), error) {
-		install, err := r.Replace(draft, func(steps []forge.Step) bool { return previewFits(r, steps) })
+	return g.atDesk(id, func(r *review.Review) (deed, error) {
+		install, err := r.Replace(draft, r.Fits)
 		if err != nil {
-			return nil, nil, err
+			return deed{}, err
 		}
-		return draftOut{ReviewID: r.ID, Comments: len(draft.Comments), Summary: draft.Summary != "", Decision: string(draft.Decision)}, install, nil
+		return deed{value: draftOut{ReviewID: r.ID, Comments: len(draft.Comments), Summary: draft.Summary != "", Decision: string(draft.Decision)}, install: install}, nil
 	})
 }
 
 func (g *gateway) showDraft(_ context.Context, args map[string]string) (answer, error) {
-	return g.atDesk(args["review_id"], func(r *review.Review) (any, func(), error) {
+	return g.atDesk(args["review_id"], func(r *review.Review) (deed, error) {
 		preview, install, err := r.Preview(g.options.Plan)
 		if err != nil {
-			return nil, nil, err
+			return deed{}, err
 		}
-		return previewOf(r, preview), install, nil
+		return deed{value: previewOf(r, preview), install: install}, nil
 	})
 }
 
-// submit checks a plan against the configuration and the forge as they are
-// now, and simulates it. It has nothing that could send a change to the
-// forge: what it is given to ask the forge with only reads.
+// submit checks a plan against the journal, the configuration and the forge
+// as they are now, and simulates it. It publishes only where the server was
+// started with something that can, which no release is. What it is given to
+// ask the forge with only reads.
 func (g *gateway) submit(ctx context.Context, args map[string]string) (answer, error) {
-	return g.atDesk(args["review_id"], func(r *review.Review) (any, func(), error) {
-		made, record, err := r.Simulate(ctx, args["plan_id"], review.Against{
-			Terms: func() (review.Terms, error) { return g.termsNow(r.Terms().Alias) },
+	return g.atDesk(args["review_id"], func(r *review.Review) (deed, error) {
+		against := review.Against{
+			Terms:   func() (review.Terms, error) { return g.termsNow(r.Terms().Alias) },
+			Journal: g.options.Journal,
 			Source: func() (review.Source, error) {
 				// The account was verified before the review was opened.
 				account, err := g.verified(ctx)
@@ -187,11 +199,25 @@ func (g *gateway) submit(ctx context.Context, args map[string]string) (answer, e
 				}
 				return readerOf(account, r.Terms().Repo)
 			},
-		})
-		if err != nil {
-			return nil, nil, err
 		}
-		return submissionOf(r, made), record, nil
+		if publish := g.options.Publish; publish != nil {
+			against.Publisher = func() (review.Publisher, error) {
+				account, err := g.verified(ctx)
+				if err != nil {
+					return nil, err
+				}
+				to, err := publish(account, r.Terms().Repo)
+				if err != nil || to == nil {
+					return nil, said(textInternal)
+				}
+				return to, nil
+			}
+		}
+		made, record, err := r.Submit(ctx, args["plan_id"], against)
+		if err != nil {
+			return deed{}, err
+		}
+		return deed{value: submissionOf(r, made), install: record, stands: made.Live()}, nil
 	})
 }
 
@@ -293,16 +319,46 @@ type effectOut struct {
 }
 
 type submissionOut struct {
-	ReviewID string    `json:"review_id"`
-	PlanID   string    `json:"plan_id"`
-	Mode     string    `json:"mode"`
-	Steps    []stepOut `json:"steps"`
+	ReviewID string `json:"review_id"`
+	// SubmissionID names the submission in the journal. A replayed one has
+	// the name that it got when it was made.
+	SubmissionID string `json:"submission_id"`
+	PlanID       string `json:"plan_id"`
+	Mode         string `json:"mode"`
+	// Replayed: this is what became of an earlier submission of the plan,
+	// and nothing was done now.
+	Replayed bool `json:"replayed"`
+	// Result is what became of the plan as a whole, and Stopped why nothing
+	// more was sent.
+	Result  string    `json:"result"`
+	Stopped string    `json:"stopped"`
+	Steps   []stepOut `json:"steps"`
+	// Verification is what was seen of the pull request afterwards. A
+	// simulation has none.
+	Verification *verificationOut `json:"verification,omitzero"`
+	// Recovery says what can be done now, where something can.
+	Recovery string `json:"recovery,omitzero"`
 }
 
 type stepOut struct {
 	Step    int    `json:"step"`
 	Kind    string `json:"kind"`
 	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitzero"`
+	// RemoteID is the identity of the published comment at the forge.
+	RemoteID string `json:"remote_id,omitzero"`
+	// OwnerFound is what the owner established later of an outcome that was
+	// not known. The outcome stays what it was.
+	OwnerFound string `json:"owner_found,omitzero"`
+}
+
+type verificationOut struct {
+	Result  string            `json:"result"`
+	Differs []journal.Subject `json:"differs"`
+	Missing []journal.Subject `json:"missing"`
+	// Observed are the states of the pull request that were otherwise, in the
+	// order in which they were seen.
+	Observed []journal.Observed `json:"observed,omitzero"`
 }
 
 func previewOf(r *review.Review, preview review.Preview) previewOut {
@@ -323,27 +379,63 @@ func previewOf(r *review.Review, preview review.Preview) previewOut {
 }
 
 func submissionOf(r *review.Review, made review.Submission) submissionOut {
-	out := submissionOut{ReviewID: r.ID, PlanID: made.PlanID, Mode: made.Mode, Steps: []stepOut{}}
-	for i, kind := range made.Steps {
-		out.Steps = append(out.Steps, stepOut{Step: i + 1, Kind: string(kind), Outcome: review.Simulated})
+	out := submissionOut{
+		ReviewID: r.ID, SubmissionID: made.ID, PlanID: made.PlanID, Mode: made.Plan.Mode, Replayed: made.Replayed,
+		Result: string(made.Result()), Stopped: string(made.Stop), Steps: []stepOut{}, Recovery: recoveryOf(made.Submission),
+	}
+	for i, step := range made.Steps {
+		out.Steps = append(out.Steps, stepOut{
+			Step: i + 1, Kind: string(made.Plan.Steps[i].Kind), Outcome: string(step.Outcome),
+			Reason: string(step.Reason), RemoteID: step.RemoteID, OwnerFound: string(step.Finding),
+		})
+	}
+	if made.Live() {
+		v := made.Unseen()
+		if made.Verification != nil {
+			v = *made.Verification
+		}
+		out.Verification = &verificationOut{Result: string(v.Result), Differs: v.Differs, Missing: v.Missing, Observed: v.Observed}
 	}
 	return out
 }
 
-// previewFits reports whether an answer has room for the preview of those
-// steps, whatever the policy and the coverage say by the time that it is
-// asked for. Of no steps it is the preview of the empty draft, which every
-// review begins with.
-func previewFits(r *review.Review, steps []forge.Step) bool {
-	out := previewOf(r, review.Preview{Steps: steps, Objections: review.Objections(), PlanID: strings.Repeat("f", review.PlanWidth)})
-	out.Coverage = widestCoverage
-	_, size, err := result(out)
-	return err == nil && size <= ownLimit
+// recoveryOf says what can be done after a submission, in fixed sentences.
+func recoveryOf(s journal.Submission) string {
+	if !s.Live() {
+		return ""
+	}
+	var texts []string
+	failed := s.Stop == journal.StopJournal
+	if failed {
+		// The journal may know more than this process does.
+		texts = append(texts, recoveryJournal)
+	}
+	switch s.Result() {
+	case journal.ResultUncertain:
+		if !failed {
+			texts = append(texts, recoveryUncertain)
+		}
+	case journal.ResultPartial:
+		texts = append(texts, recoveryPartial)
+	case journal.ResultRejected, journal.ResultNotAttempted, journal.ResultNotPublished:
+		texts = append(texts, recoveryNothing)
+	}
+	if v := s.Verification; v != nil && v.Result == journal.VerifiedChanged {
+		texts = append(texts, recoveryChanged)
+	} else if v == nil || v.Result != journal.VerifiedSame {
+		texts = append(texts, recoveryUnverified)
+	}
+	return strings.Join(texts, " ")
 }
 
 // draftText returns what a tool says of a failure of the draft, the preview
 // or the submission of a review, and nothing for any other failure.
 func draftText(err error) string {
+	var unresolved *review.UnresolvedError
+	if errors.As(err, &unresolved) {
+		// Both are of the journal, which holds them to their form.
+		return textUnresolved + unresolved.Submission + ", step " + strconv.Itoa(unresolved.Step)
+	}
 	for _, known := range []struct {
 		err  error
 		text string
@@ -361,6 +453,10 @@ func draftText(err error) string {
 		{review.ErrVerdictMoved, textVerdictMoved},
 		{review.ErrDiscussionMoved, textDiscussionMoved},
 		{review.ErrPolicy, textPolicy},
+		{journal.ErrBusy, textJournalBusy},
+		{journal.ErrFull, textJournalFull},
+		{journal.ErrDamaged, textJournal},
+		{journal.ErrUnusable, textJournal},
 	} {
 		if errors.Is(err, known.err) {
 			return known.text

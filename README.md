@@ -6,7 +6,7 @@ Hardline lets a local agent review a proposed change and act on your behalf, wit
 
 The repository is `hardline-gateway`. The product is called Hardline for short, and its command is `hardline`.
 
-**Status** · Early development. The executable keeps the private configuration, stores your Bitbucket API token, binds your account and your repositories to their identities on Bitbucket Cloud and checks all of that. An agent can open a pull request through it, read what was captured, draft general comments with a summary and an approval, preview exactly what would be published, and submit that in dry-run. A submission is simulated: nothing can be published yet, whatever the mode. Its requests to Bitbucket are tested against a local stand-in and have not been tried with a real token yet. The [roadmap](docs/ROADMAP.md) lists the work, Bitbucket Cloud first.
+**Status** · Early development. The executable keeps the private configuration, stores your Bitbucket API token, binds your account and your repositories to their identities on Bitbucket Cloud and checks all of that. An agent can open a pull request through it, read what was captured, draft general comments with a summary and an approval, preview exactly what would be published, and submit that in dry-run. A submission is simulated and recorded in a private journal: nothing can be published yet, whatever the mode. The protocol of a publication, with its journal and its recovery, is implemented and tested against a recording forge. Its requests to Bitbucket are tested against a local stand-in and have not been tried with a real token yet. The [roadmap](docs/ROADMAP.md) lists the work, Bitbucket Cloud first.
 
 ## What it is
 
@@ -61,7 +61,7 @@ On Linux there is no Keychain. After `init` and before the first `auth`, select 
 
 `init` writes the private configuration to `hardline/config.json` in your user configuration directory, or to the path you give with `--config`. A repository it adds starts in dry-run with disclosure on. No command sets live mode: you enable it for a repository by editing the file.
 
-A configuration that you name with `--config` needs the same `--config` on every command, also on a command that a message tells you to run. The stored token belongs to the place of its configuration.
+A configuration that you name with `--config` needs the same `--config` on every command that takes it (`init`, `auth`, `doctor` and `mcp`), also on a command that a message tells you to run. The stored token belongs to the place of its configuration.
 
 `auth` asks for your Bitbucket API token at a prompt that does not show it, or reads one line from standard input. The token is never an argument, and Hardline never writes it to the configuration or to its output. Before anything is stored, Bitbucket has to accept the token. Then `auth` stores it and records the identity of your account and of each repository that has none yet. A repository that cannot be read stays without an identity, and `auth` says so.
 
@@ -69,7 +69,17 @@ A later `auth` replaces the stored token and binds what is still unbound. It doe
 
 `doctor` checks the configuration, the token, the account and every repository, bound earlier or not. It reads only. It compares what Bitbucket says with the recorded identities, so it reports a token of another account and a name that now leads to another repository.
 
-`hardline mcp` is the command an MCP client starts. It refuses to start on a configuration that is invalid or open to other users. It offers six tools. `open_review` captures a pull request of a configured repository, `read_patch` hands out the patch of one changed file page by page, and `list_threads` hands out the discussion. `set_draft` replaces the draft of a review, `show_draft` previews it with the policy's answer, and `submit_review` submits what was previewed. In this version a submission is a simulation, and a repository in live mode is refused: the program has no request that could write to the forge. The server goes by the configuration that it read when it started, and a submission is refused when the file says something else about the repository by then: after a change of the configuration, start the MCP server again and open a fresh review.
+`hardline mcp` is the command an MCP client starts. It refuses to start on a configuration that is invalid or open to other users. It offers six tools. `open_review` captures a pull request of a configured repository, `read_patch` hands out the patch of one changed file page by page, and `list_threads` hands out the discussion. `set_draft` replaces the draft of a review, `show_draft` previews it with the policy's answer, and `submit_review` submits what was previewed. In this version a submission is a simulation, recorded in the journal, and a repository in live mode is refused: the program has no request that could write to the forge. The server goes by the configuration that it read when it started, and a submission is refused when the file says something else about the repository by then: after a change of the configuration, start the MCP server again and open a fresh review.
+
+### The journal
+
+Every submission is recorded in the directory `hardline/journal` of your user configuration directory, whatever `--config` says. That is `~/Library/Application Support/hardline/journal` on macOS and `~/.config/hardline/journal` on Linux, or below `XDG_CONFIG_HOME` where that is set. The files are readable for your user alone. They hold the plan with the texts of its comments, also those of a dry-run, what became of each step, and neither your token nor the patches. An MCP client that keeps its own transcript keeps these texts there as well.
+
+`hardline log` shows what was submitted, the newest first, and `hardline log SUBMISSION` shows one with its texts. It reads the journal alone and needs no token.
+
+Where the outcome of a step is not known, because the answer never came or the process ended, Hardline sends nothing again and submits nothing else for that pull request. Look at the pull request on Bitbucket, then run one of the two `hardline reconcile` commands that `log` shows, the one that says what you found. It asks you to confirm at the terminal and records what you found. That you do not see a comment is not enough to say that it was not published: it may still arrive, or may have been deleted. [Recovery](docs/SYSTEM-DESIGN.md#recovery) says more.
+
+The journal is kept until you remove it. Without it Hardline does not know what it published, and the same plan can be published twice.
 
 ### The token
 
@@ -77,7 +87,7 @@ Create an API token with scopes in your Atlassian account, for Bitbucket, with `
 
 On macOS the token is kept in the Keychain, one item for each configuration file. The item belongs to the location of the file, so a configuration that you move needs `hardline auth` again. Hardline reads only an item that it stored itself. Any program that runs under your account can ask the Keychain for the item, as it can read the configuration: Hardline controls what an agent does through it and is not a sandbox.
 
-On Linux, or when you prefer it, write `"credential": "env"` in the configuration and give the token in the environment variable `HARDLINE_BITBUCKET_TOKEN`. With this store `auth` asks for nothing and stores nothing: it has Bitbucket verify the token that the variable holds and records the identities that are missing. Every command needs the variable. Hardline uses the one store that the configuration names and never falls back to the other.
+On Linux, or when you prefer it, write `"credential": "env"` in the configuration and give the token in the environment variable `HARDLINE_BITBUCKET_TOKEN`. With this store `auth` asks for nothing and stores nothing: it has Bitbucket verify the token that the variable holds and records the identities that are missing. Every command that contacts Bitbucket needs the variable. Hardline uses the one store that the configuration names and never falls back to the other.
 
 ### Identities and live mode
 

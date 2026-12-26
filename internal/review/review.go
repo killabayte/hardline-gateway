@@ -2,12 +2,12 @@ package review
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"slices"
 	"sync"
 	"unicode/utf8"
 
+	"github.com/killabayte/hardline-gateway/internal/digest"
 	"github.com/killabayte/hardline-gateway/internal/forge"
 )
 
@@ -21,6 +21,8 @@ var (
 	ErrContent = errors.New("this process holds as much captured content as it may")
 	// ErrManyFiles: the change has more files than one review takes.
 	ErrManyFiles = errors.New("the change has more files than one review takes")
+	// ErrLongTalk: the discussion has more pages than one review takes.
+	ErrLongTalk = errors.New("the discussion has more pages than one review takes")
 	// ErrWide: a part of the review that has to go in one answer does not
 	// fit one.
 	ErrWide = errors.New("a part of the review is larger than one answer may be")
@@ -129,10 +131,12 @@ type Review struct {
 	mu       sync.Mutex
 	talkRead []bool
 
-	// terms are what the review was opened under, and talkPrint is a digest
-	// of the discussion as the provider gave it, uncut.
-	terms     Terms
-	talkPrint [sha256.Size]byte
+	// terms are what the review was opened under. talkPrint is a digest of
+	// the discussion as the provider gave it, uncut, and patchPrint one of
+	// the comparison.
+	terms      Terms
+	talkPrint  [digest.Size]byte
+	patchPrint [digest.Size]byte
 
 	// desk guards what follows, see Begin.
 	desk  sync.Mutex

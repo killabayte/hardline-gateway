@@ -72,8 +72,8 @@ Hardline is one local program. An agent talks to it over MCP. It talks to the fo
 | `hardline init` | Create the private configuration and bind the owner account and the permitted repositories. |
 | `hardline auth` | Store or replace the credential. |
 | `hardline doctor` | Check identity, configuration, connectivity and readable resources. Publishes nothing. |
-| `hardline log` | Show the publication history and unresolved operations. |
-| `hardline reconcile` | Let the owner record the true outcome of an uncertain publication after checking the forge. |
+| `hardline log` | Show the submissions, simulations included, and what is unresolved. With an identifier, show one with its texts. |
+| `hardline reconcile` | Let the owner record the true outcome of an uncertain step after checking the forge. Sends nothing. |
 
 There is no installed service. Review input and drafts live in the memory of one MCP process and are lost when it stops. The journal is durable, private and shared between the local instances.
 
@@ -121,7 +121,7 @@ New review operations arrive as typed parts of the draft. There will not be one 
 
 ### What is implemented now
 
-The table and the list above are the contract of the release. The six tools of the MVP exist. Three read a review: `open_review`, `read_patch` and `list_threads`. Three prepare what is said of it: `set_draft`, `show_draft` and `submit_review`. A submission is simulated. Nothing can be published yet: the transport sends no request but a GET without a body.
+The table and the list above are the contract of the release. The six tools of the MVP exist. Three read a review: `open_review`, `read_patch` and `list_threads`. Three prepare what is said of it: `set_draft`, `show_draft` and `submit_review`. A submission in dry-run is simulated and recorded. The protocol of a publication is implemented and proved against a recording forge in tests. Nothing can be published yet: the executable has nothing that publishes, and the transport sends no request but a GET without a body.
 
 | Part of the contract | Now | Supplied by |
 | --- | --- | --- |
@@ -136,8 +136,8 @@ The table and the list above are the contract of the release. The six tools of t
 | `set_draft`: `anchor_id` and `reply_to` | Refused by name | Issue #11 |
 | `set_draft`: the four other decisions | Refused by name | Issue #10 and later |
 | `show_draft`: effects with their rendered text, destination, actor, expected verdict, mode, policy, coverage, `plan_id` | Yes | |
-| `submit_review` in dry-run | Yes, kept in the memory of the process | The journal: issue #7 |
-| `submit_review` in live mode | Refused | Issues #7 and #8 |
+| `submit_review` in dry-run | Yes, recorded in the journal | |
+| `submit_review` in live mode | Refused | The writes of Bitbucket: issue #8 |
 
 **Arguments.** Every argument is a string, but for the `comments` of `set_draft`: a list of objects with the one member `body`. A call with a member that the tool does not take, a member twice, a null or another type, at whatever level, is refused with one fixed sentence that repeats nothing of the call. What a later release will take is refused by a sentence of its own. An omitted `cursor` asks for the first page. An empty one is no cursor.
 
@@ -158,6 +158,7 @@ The table and the list above are the contract of the release. The six tools of t
 | Open reviews | 16 | `open_review` is refused before the forge is asked. The owner starts the server again. |
 | Captured content of all reviews | 64 MiB | `open_review` is refused and holds nothing. |
 | Files of one change | 200 | Refused. |
+| Pages of one discussion | 1000 | Refused. |
 | One tool result, as it is written to the client with both of its copies | 64 KiB | Never sent. See below. |
 | Text of one page of a patch | 16 KiB | The next page. |
 | Comment texts of one page of the discussion | 16 KiB | The next page. |
@@ -172,7 +173,7 @@ The list of files is not divided. Two rules hold for it, each with a diagnostic 
 
 One capture runs at a time: a second `open_review` waits, and the open reviews stay readable meanwhile. No tool closes a review: it ends with its process.
 
-**Stopping.** When the server is told to stop, every call that is under way is given up with it, whatever the client does: nothing more is asked of the forge, a capture that waits for its turn does not begin, the cutting of pages stops, and no review is opened. The SDK would let such calls run to their end and wait for them. A caller that gives up its own call is treated the same.
+**Stopping.** When the server is told to stop, every call that is under way is given up with it, whatever the client does: nothing more is asked of the forge, a capture that waits for its turn does not begin, the cutting of pages stops, and no review is opened. The SDK would let such calls run to their end and wait for them. A caller that gives up its own call is treated the same. One thing is waited for, also when the client is gone: the answer to a step of a publication that was sent already. An adapter is given 30 seconds for a step and has to keep to that. Then the outcome is recorded, for as long as the disk takes, nothing more is sent, and the server ends.
 
 **The account.** Starting the server and listing its tools read no token and send nothing. The first `open_review` that passes the local checks, which are the alias, the bindings and the form of the change identifier, reads the token and asks the forge whose it is. A token of the bound account is kept, with its connection, for the life of the process. A token of another account refuses every later `open_review` until the server is started again. A check that failed for another reason is not remembered and not repeated within the call. Reading pages, drafting and previewing never touch the token or the forge. A submission uses the connection that was verified. The server goes by the configuration that it read when it started, and reads the file again only to check, before a submission, that it still says the same. After `hardline auth` has bound an account or a repository, the server has to be started again, and the diagnostic for an unbound one says so.
 
@@ -188,7 +189,7 @@ An approval needs the complete inventory of changed files, complete supported pa
 
 Hardline can establish delivery. It cannot establish comprehension.
 
-Every successful result of the three reading tools and of `show_draft` carries a summary of coverage: the number of listed files, the number of files with a gap, the number of files whose pages were all delivered, the handles of the files with a page still unread, whether the discussion was captured whole and why not, its pages delivered and in all, and `coverage_complete`. A file without pages is in neither the delivered count nor the unread list. Its gaps account for it. A file is unread until the last of its pages was delivered.
+Every successful result of the three reading tools and of `show_draft` carries a summary of coverage: the number of listed files, the number of files with a gap, the number of files whose pages were all delivered, the handles of the files with a page still unread, whether the discussion was captured whole and why not, its pages delivered and in all, and `coverage_complete`. A file without pages is in neither the delivered count nor the unread list. Its gaps account for it, and it has at least one. A file is unread until the last of its pages was delivered.
 
 ```text
 coverage_complete =
@@ -380,17 +381,96 @@ The private journal records the plan identifier, actor, repository and change id
 
 Handles, coverage, names, the title, the description and times are not in it, so the same plan has the same identifier in every process. The identifier names a plan. That this review previewed it is known to the review: `submit_review` takes only the plan of the last preview that was handed over.
 
-**One call at a time.** `set_draft`, `show_draft` and `submit_review` have the draft of a review one at a time, until their result is handed over. A second call meanwhile is refused and changes nothing. The pages can be read all the while. What a call would record, a draft, a preview or a submission, is recorded when its result is handed over, as the delivery of a page is.
+**One call at a time.** `set_draft`, `show_draft` and `submit_review` have the draft of a review one at a time, until their result is handed over. A second call meanwhile is refused and changes nothing. The pages can be read all the while. What a call would change of its review, a draft, a preview or the end by a simulation, is changed when its result is handed over, as the delivery of a page is. A publication closes its review whether or not anybody hears of it.
 
-**The submission.** A repository in live mode is refused before anything is read. In dry-run the checks are made once each, in this order, and the first that fails ends the call and records nothing.
+**The submission.** Without something that publishes, a repository in live mode is refused before anything is read. Otherwise the checks are made in this order, and the first that fails ends the call and records nothing.
 
-1. The `plan_id` is that of the current preview.
-2. The configuration, read anew from where the server was started with, stands in the same place and says the same of the provider, the store of the credential, the account and this repository: alias, name, identity, mode, grants and disclosure. The order of the grants and the other repositories do not matter.
-3. The pull request, read once, is open and has the same pin, the same author and the same verdict of the account.
-4. The policy still permits the plan, with the coverage by now.
-5. For an approval, the discussion, read once, is whole and says what the captured one said: the same comments by their identity, parent, author, text, place, deletion, pending state and the resolution of their thread. Names, times and the order do not matter.
+1. A review that was submitted gives the same submission for the same plan again, and refuses every other plan.
+2. The `plan_id` is that of the current preview.
+3. The journal of the change is free, and is taken until the submission ends. A plan that was published before, or may have been, by whatever review and process, gives back that submission with its own `submission_id` and `replayed`. The review is closed with it. Nothing else is checked, read or sent.
+4. No step of an earlier submission for the change is unresolved. This stops a simulation as well.
+5. The configuration, read anew from where the server was started with, stands in the same place and says the same of the provider, the store of the credential, the account and this repository: alias, name, identity, mode, grants and disclosure. The order of the grants and the other repositories do not matter.
+6. The pull request, read once, is open and has the same pin, the same author and the same verdict of the account.
+7. The policy still permits the plan, with the coverage by now.
+8. For an approval, the discussion, read once, is whole and says what the captured one said: the same comments by their identity, parent, author, text, place, deletion, pending state and the resolution of their thread. Names, times and the order do not matter.
 
-Every step comes back as `simulated`. This is no outcome of a write, and no remote identifier is made up. From then on the review is closed: the same plan gives the same result without a check, another plan and another draft are refused, `show_draft` shows what was submitted, and the pages stay readable. All of this ends with the process.
+In dry-run the simulation is recorded then, and every step comes back as `simulated`. This is no outcome of a write, and no remote identifier is made up. From then on the review is closed: another plan and another draft are refused, `show_draft` shows what was submitted, and the pages stay readable. A simulation stands in the way of no later submission.
+
+**The publication.** For each step, in the order of the plan:
+
+1. For an approval, the discussion is read again. It has to be whole, and what the captured one said. The comments that this submission has published are taken out of it, each by its identity: each has to be there once, at the first place of a thread of its own, by the account, on no line, not deleted, not pending and with the text that was sent. An answer to one of them is something new, and so is any other comment.
+2. The pull request is read again. It has to be open, with the same pin, author and verdict.
+3. The intent is recorded and made to last. The first one goes to the journal together with the plan, in one piece, so that a failure before it means that nothing was sent and the review can still be submitted.
+4. The step is sent, once. A caller that gave up before this moment sends nothing more. One that gives up later does not end what was sent: the call runs to its result, and that is recorded. Whether the caller still gets this answer is up to the protocol, which drops the answer to a cancelled request. The same plan gives it again.
+5. The outcome is recorded. `confirmed` needs a receipt that says that the step took effect, with an identity for a comment that no other comment of the journal has, and without one for a verdict. `rejected` needs a receipt that says that it definitely did not. Any error and any other receipt is `unknown`.
+
+What does not hold, a step that is not confirmed and a journal that fails end the submission, and nothing more is sent.
+
+**The verification.** After a submission that sent something the pull request, the comparison and the comments are read once more, and for a plan with an approval the whole discussion, unless the caller has given up. The result is `verified`, `changed` or `unverified`, with the subjects that differ, those that were not seen, and the revisions and the verdict each time that they were observed to be otherwise. The subjects are `state`, `revisions`, `author`, `verdict`, `comparison`, `comments` for those of this submission, `discussion` for what others say, and `outcomes`. What was found to differ once stays in the result with what was observed then, also where a later look does not show it. `discussion` is looked at only for a plan with an approval. An unknown step makes it `unverified` at best. The verification changes no outcome.
+
+**The result.** Besides the outcomes, a submission has one result and one reason why it stopped. Both follow from the records.
+
+| Result | Meaning |
+| --- | --- |
+| `simulated` | A dry-run. |
+| `published` | Every step took effect. The verification may still say `changed`. |
+| `partial` | Some steps took effect, and it is known of all others that they did not. |
+| `uncertain` | A step is unknown, and the owner has not established what became of it. |
+| `rejected` | Nothing took effect: the provider refused the first step. |
+| `not_published` | Nothing took effect: the owner established it. |
+| `not_attempted` | Nothing was sent. |
+
+### The journal
+
+**The place.** `hardline/journal` in the configuration directory of the user, whatever `--config` says. Two configurations of one user, two names for one repository and any number of MCP clients share it. There is one file for each account, repository and change, named by a digest of these, and nothing falls back to another place. The guarantee holds for the processes that share this directory on a local file system. Another user, another machine or a changed `HOME` or `XDG_CONFIG_HOME` has a journal of its own and does not know of this one.
+
+**Private.** The directory and the files belong to the user and are open to nobody else. A link, another kind of file, a second name of a file, another owner and a wider mode are refused, on what was opened. So is an access control list on macOS. On Linux a list that gives anybody else anything shows in the mode, and is refused by that. Hardline repairs none of them. The directories above may be links and are not checked.
+
+**What is in it.** One JSON object on each line: the submission with its plan and first intent, an intent or an outcome for a step, the end with its verification, and a finding of the owner. A submission holds the identifiers, the account, the pin, the mode, the grants, the names of the branches, the author, the coverage as numbers, and the texts as they were, or would be, published. That is so for a simulation too: **the texts of a dry-run are kept after the process has ended.** There is no patch, no comment of others, no handle of a review and no token.
+
+**Lasting.** An intent and an outcome count once the system reports them as synchronized, and so do the directories when a journal is made or found. Where it cannot be established that a directory was, nothing is sent. On macOS this asks the drive to write through, and is an ordinary `fsync` on a volume that does not support that. It is as good as the storage keeps what it says it has written, and has not been tested with a power failure. After a write that fails nothing more is written or sent by that submission, since the file may hold any part of it.
+
+**Reading.** Every reader takes the whole file through the same rules, which know the order of the records, the form of every member and the digest of the plan. Of a plan it checks what a record can show:
+
+* Some configuration can have the provider, the account, the repository, the mode and the grants.
+* Nothing in the policy stands against the steps, with the author, the earlier verdict and the coverage of the record.
+* The texts keep the rules of a draft, and the preview of the plan fits an answer.
+* The numbers of the coverage agree with each other. They keep to the 200 files and the 1000 pages of the discussion, and the answer that opened the review has room for that many files with everything else at its least: paths of one byte, the shortest gap that a file with or without a patch can have, no title and no description.
+
+A record does not show the paths, the titles, the patches and the discussion of a review, and the journal does not know the forms that belong to the provider, such as those of a change or a revision. So it does not say that a review like this was open.
+
+An end has to be one that a publication can have: there are two looks at the change at most, the one that ended the submission and the last one, and the reason to stop, the subjects and the observed states have to come from them. The one thing that is dropped is a last line without its end, which a process leaves that ended in the middle of a write. Anything else that does not fit makes the journal damaged: nothing is submitted for that change, and nothing is repaired.
+
+**One at a time.** A submission has its journal alone from its first look to its end, `reconcile` has it while the owner decides, and `log` shares it with other readers while it reads. Nobody waits: whoever comes meanwhile is told that it is in use.
+
+**Room.** A journal takes 16 MiB. Before the first intent there has to be room for everything that the submission can still record, and room is kept for the findings of the owner.
+
+**Removing it.** Hardline never deletes a journal. The owner may, and what goes with it is the knowledge of what was published: the same plan can then be published twice, and an unresolved step no longer stops anything.
+
+### Recovery
+
+`hardline log` shows every submission, and for a step that is unresolved two commands. The owner looks at the pull request at the forge and runs the one that says what they found:
+
+```sh
+# It took effect:
+hardline reconcile SUBMISSION --step N --outcome published
+# You established that it did not:
+hardline reconcile SUBMISSION --step N --outcome not-published
+```
+
+The command reads every journal first, and records nothing where one cannot be read or two have the submission. It shows the account, the repository, the change, its revisions, the step and its text, and takes a typed `yes` at a terminal and nothing else. It asks the forge nothing. The outcome stays `unknown` in the history, with the finding beside it, and a finding is recorded once.
+
+That a comment or an approval is not to be seen is no proof that it was not published. A request without an answer may still take effect, a comment may have been deleted and an approval withdrawn since. Where it cannot be established the step is left as it is, and nothing is submitted for the change.
+
+What comes after a submission depends on its result.
+
+| Result | The same plan again | What to do |
+| --- | --- | --- |
+| `published`, `partial` | Gives back this submission | For the rest, a fresh review with a draft of only that. An approval needs a summary of its own there. |
+| `uncertain` | Gives back this submission | `reconcile`. Every other plan for the change is refused until then. |
+| `rejected`, `not_attempted`, `not_published` | Is submitted, from a fresh review | A fresh review. |
+
+A repeated plan is recognized as a whole. Hardline does not look for a single comment that was published before in another plan.
 
 ### The guarantee
 
@@ -470,7 +550,7 @@ type QueueSource interface {
 | `Receipt` | Confirmed effects, remote identifiers, observed state and the outcome class. |
 
 * `Compare` and `Threads` own the provider's pagination. The core receives explicit coverage and pages the captured content to the agent on its own terms. In this release `Compare` reads a single page and refuses a longer list.
-* The types are filled as the issues need them. `State` holds the pin, the author, what the change says of itself and the verdict of the one account that it is read for. `Comparison` holds the listed files with their patches and gaps. `Step` holds one effect: its kind, the change and the text. `Send` and `File` do not exist yet.
+* The types are filled as the issues need them. `State` holds the pin, the author, what the change says of itself and the verdict of the one account that it is read for. `Comparison` holds the listed files with their patches and gaps. `Step` holds one effect: its kind, the change and the text. `Receipt` says that the step took effect, with the identity of a comment, or that it definitely did not; an adapter that cannot tell returns an error. The core asks for `Send` with an interface of its own, which only a recording forge of the tests implements. The one of Bitbucket comes with issue #8, `File` later.
 * `Plan` does no network or filesystem I/O. It returns steps for all requested effects or refuses with a typed reason. `Send` executes exactly one step. Neither accepts an arbitrary HTTP request.
 * The adapter implements `File` from the start and returns a typed unsupported-operation error until source context is implemented in issue 12. It implements the optional `QueueSource` interface when queue discovery is added in issue 13.
 * The core deals in repositories, proposed changes, revisions and patches. It has no Git-specific revision algorithm, and the first release needs no local checkout. An adapter may use one internally later.

@@ -39,7 +39,7 @@ func (c *counting) Read(p []byte) (int, error) {
 // its answer.
 func small() review.Limits {
 	return review.Limits{
-		Reviews: 3, Content: 1 << 20, Files: 4, PatchPage: 16, ThreadPage: 40, Body: 20, Title: 8, Description: 12, Name: 6,
+		Reviews: 3, Content: 1 << 20, Files: 4, Talk: 5, PatchPage: 16, ThreadPage: 40, Body: 20, Title: 8, Description: 12, Name: 6,
 		PatchFits: func(string) bool { return true }, ThreadsFit: func([]review.Comment) bool { return true },
 	}
 }
@@ -790,6 +790,31 @@ func TestLimitsOfAStore(t *testing.T) {
 		candidate, err := store.Open(context.Background(), giving(of(append(four, file("e", "1\n"))...)))
 		if !errors.Is(err, review.ErrManyFiles) || candidate != nil {
 			t.Errorf("a fifth file: Open = %v, %v", candidate, err)
+		}
+	})
+	t.Run("a file without a page", func(t *testing.T) {
+		// The provider gave neither a patch nor a reason.
+		r := opened(t, review.NewStore(small(), &counting{}), of(file("a", ""), file("b", "1\n")))
+		if gaps := r.Files[0].Gaps; !slices.Equal(gaps, []forge.Gap{forge.NoPatch}) || len(r.Files[1].Gaps) != 0 || r.Coverage().WithGaps != 1 {
+			t.Errorf("its gaps are %v, and those of a file with a page %v", gaps, r.Files[1].Gaps)
+		}
+	})
+	t.Run("a long discussion", func(t *testing.T) {
+		// Two comments of 20 bytes fill a page.
+		long := func(comments int) review.Captured {
+			captured := of()
+			for i := range comments {
+				captured.Discussion.Threads = append(captured.Discussion.Threads, forge.Thread{Comments: []forge.Comment{{ID: strconv.Itoa(i + 1), Body: strings.Repeat("x", 20)}}})
+			}
+			return captured
+		}
+		store := review.NewStore(small(), &counting{})
+		if r := opened(t, store, long(10)); r.Coverage().Discussion.Pages != 5 {
+			t.Errorf("%d pages", r.Coverage().Discussion.Pages)
+		}
+		used := review.Used(store)
+		if candidate, err := store.Open(context.Background(), giving(long(11))); !errors.Is(err, review.ErrLongTalk) || candidate != nil || review.Used(store) != used {
+			t.Errorf("a sixth page: Open = %v, %v", candidate, err)
 		}
 	})
 	t.Run("content", func(t *testing.T) {
