@@ -152,23 +152,33 @@ func TestTheTextsOfADraft(t *testing.T) {
 		summary  *string
 		want     error
 	}{
-		"nothing":                          {nil, nil, nil},
-		"texts with space around them":     {[]string{" \n a \t\n", "Ünïcode \"<b>\" \\ \r\n"}, text("\n s \n"), nil},
-		"the longest texts":                {[]string{longest}, text(longest), nil},
-		"ten comments":                     {many(10), nil, nil},
-		"nine comments and a summary":      {many(9), text("s"), nil},
-		"eleven comments":                  {many(11), nil, review.ErrDraftCount},
-		"ten comments and a summary":       {many(10), text("s"), review.ErrDraftCount},
-		"a comment that is empty":          {[]string{"a", ""}, nil, review.ErrDraftText},
-		"a comment of space alone":         {[]string{" \t\r\n\u00a0\u2003"}, nil, review.ErrDraftText},
-		"a comment that is one byte over":  {[]string{longest + "x"}, nil, review.ErrDraftText},
-		"a comment with a NUL":             {[]string{"a\x00b"}, nil, review.ErrDraftText},
-		"a comment that is no text":        {[]string{"a\xffb"}, nil, review.ErrDraftText},
-		"a summary that is empty":          {nil, text(""), review.ErrDraftText},
-		"a summary of space alone":         {nil, text("\n"), review.ErrDraftText},
-		"a summary that is one byte over":  {nil, text(longest + "x"), review.ErrDraftText},
-		"a summary with a NUL at its end":  {nil, text("a\x00"), review.ErrDraftText},
-		"a summary cut within a character": {nil, text("\xd1"), review.ErrDraftText},
+		"nothing":                           {nil, nil, nil},
+		"texts with space around them":      {[]string{" \n a \t\n", "Ünïcode \"<b>\" \\ \r\n"}, text("\n s \n"), nil},
+		"the longest texts":                 {[]string{longest}, text(longest), nil},
+		"ten comments":                      {many(10), nil, nil},
+		"nine comments and a summary":       {many(9), text("s"), nil},
+		"eleven comments":                   {many(11), nil, review.ErrDraftCount},
+		"ten comments and a summary":        {many(10), text("s"), review.ErrDraftCount},
+		"a comment that is empty":           {[]string{"a", ""}, nil, review.ErrDraftText},
+		"a comment of space alone":          {[]string{" \t\r\n\u00a0\u2003"}, nil, review.ErrDraftText},
+		"a letter in the middle of nothing": {[]string{"\u200b\n a \u200b"}, nil, nil},
+		"a picture":                         {[]string{"👍"}, text("✓"), nil},
+		"a sign":                            {[]string{"."}, text("+"), nil},
+		"a summary that nobody sees":        {nil, text("\u200b"), review.ErrDraftText},
+		"a comment that nobody sees":        {[]string{"\u200b"}, nil, review.ErrDraftText},
+		"controls and formats alone":        {nil, text("\x01\x1b\u00ad\u200e\u202e\u2060\ufeff \n"), review.ErrDraftText},
+		"tags alone":                        {nil, text("\U000e0041\U000e007f"), review.ErrDraftText},
+		"marks that stand on nothing":       {nil, text("\u034f\ufe0f\u0301"), review.ErrDraftText},
+		"letters for an empty place":        {nil, text("\u115f\u1160\u3164\uffa0"), review.ErrDraftText},
+		"a pattern without a dot":           {nil, text("\u2800\u2800"), review.ErrDraftText},
+		"a comment that is one byte over":   {[]string{longest + "x"}, nil, review.ErrDraftText},
+		"a comment with a NUL":              {[]string{"a\x00b"}, nil, review.ErrDraftText},
+		"a comment that is no text":         {[]string{"a\xffb"}, nil, review.ErrDraftText},
+		"a summary that is empty":           {nil, text(""), review.ErrDraftText},
+		"a summary of space alone":          {nil, text("\n"), review.ErrDraftText},
+		"a summary that is one byte over":   {nil, text(longest + "x"), review.ErrDraftText},
+		"a summary with a NUL at its end":   {nil, text("a\x00"), review.ErrDraftText},
+		"a summary cut within a character":  {nil, text("\xd1"), review.ErrDraftText},
 	} {
 		draft, err := review.NewDraft(tc.comments, tc.summary, forge.Keep)
 		if !errors.Is(err, tc.want) || (err == nil) != (tc.want == nil) {
@@ -462,6 +472,112 @@ func TestAPlanThatIsNotTheDraft(t *testing.T) {
 	})
 }
 
+// Nobody but the review changes what it keeps: neither the adapter, through
+// the draft that it is given or the steps that it returned, nor whoever has
+// a preview, a submission, the terms or the draft that was set.
+func TestWhatAReviewKeepsIsItsOwn(t *testing.T) {
+	for _, disclosure := range []bool{true, false} {
+		open := func(grants ...string) *review.Review {
+			t.Helper()
+			return fresh(t, func(c *review.Captured) { c.Terms.Disclosure, c.Terms.Grants = disclosure, grants })
+		}
+		first := "a"
+		if disclosure {
+			first += footer
+		}
+		shows := func(what string, r *review.Review, plan string) {
+			t.Helper()
+			shown := preview(t, r)
+			if len(shown.Steps) != 1 || shown.Steps[0] != (forge.Step{Kind: forge.StepComment, On: change, Body: first}) || shown.PlanID != plan {
+				t.Errorf("disclosure %v, %s: the preview is %+v", disclosure, what, shown)
+			}
+		}
+
+		// The draft that was set, by the slice that it came in.
+		r := open("comment")
+		given := []string{"a"}
+		replace(t, r, draftOf(forge.Keep, "", given...))
+		want := preview(t, r).PlanID
+		given[0] = "b"
+		shows("the texts that were set are changed", r, want)
+
+		// An adapter that writes into the draft, and plans that.
+		writes := func(state forge.State, draft forge.Draft) ([]forge.Step, error) {
+			draft.Comments[0] = "b"
+			return plan(state, draft)
+		}
+		if shown, _, err := r.Preview(writes); !errors.Is(err, review.ErrPlan) || shown.PlanID != "" {
+			t.Errorf("disclosure %v: an adapter that changes the draft: %+v, %v", disclosure, shown, err)
+		}
+		if _, _, err := r.Preview(func(_ forge.State, draft forge.Draft) ([]forge.Step, error) {
+			draft.Comments[0] = "b"
+			return nil, errStop
+		}); !errors.Is(err, errStop) {
+			t.Errorf("disclosure %v: an adapter that fails: %v", disclosure, err)
+		}
+		shows("an adapter changed the draft", r, want)
+
+		// An adapter that goes on writing into the steps that it returned,
+		// and a caller that does so with the preview. An approval in the
+		// place of the comment is neither permitted nor covered here.
+		returned, _ := plan(forge.State{Pin: pin}, draftOf(forge.Keep, "", first))
+		shown, install, err := r.Preview(func(forge.State, forge.Draft) ([]forge.Step, error) { return returned, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		approval := forge.Step{Kind: forge.StepApprove, On: change}
+		returned[0] = approval
+		if shown.Steps[0].Kind != forge.StepComment {
+			t.Errorf("disclosure %v: the preview has the steps of the adapter", disclosure)
+		}
+		shown.Steps[0] = approval
+		install()
+		shown.Steps[0] = approval
+		shown.Coverage.Unread[0] = "x"
+		terms := r.Terms()
+		terms.Grants[0] = "decline"
+
+		n := nowOf(r)
+		made, record, err := r.Simulate(context.Background(), want, n.against())
+		if err != nil || !slices.Equal(made.Steps, []forge.StepKind{forge.StepComment}) || made.Shown.Steps[0].Body != first || made.Shown.Coverage.Unread[0] == "x" {
+			t.Fatalf("disclosure %v: after a preview was changed: %+v, %v", disclosure, made, err)
+		}
+		// The same with what a submission returns, before and after it is
+		// recorded, and with what its replay and its preview return.
+		spoil := func(steps []forge.StepKind, shown review.Preview) {
+			if len(steps) > 0 {
+				steps[0] = forge.StepApprove
+			}
+			shown.Steps[0], shown.Coverage.Unread[0] = approval, "x"
+		}
+		spoil(made.Steps, made.Shown)
+		record()
+		spoil(made.Steps, made.Shown)
+		for range 2 {
+			again, _, err := r.Simulate(context.Background(), want, n.against())
+			if err != nil || !slices.Equal(again.Steps, []forge.StepKind{forge.StepComment}) || again.Shown.Steps[0].Body != first || again.Shown.Coverage.Unread[0] == "x" {
+				t.Errorf("disclosure %v: submitted again: %+v, %v", disclosure, again, err)
+			}
+			spoil(again.Steps, again.Shown)
+			after := preview(t, r)
+			if after.Steps[0].Body != first || after.Coverage.Unread[0] == "x" {
+				t.Errorf("disclosure %v: the submitted preview is %+v", disclosure, after)
+			}
+			spoil(nil, after)
+		}
+	}
+	// The reasons why a discussion is not whole, as a preview has them.
+	r := fresh(t, func(c *review.Captured) { c.Discussion.Gaps = []forge.DiscussionGap{forge.MoreComments} })
+	replace(t, r, draftOf(forge.Keep, "", "a"))
+	shown, install, _ := r.Preview(plan)
+	install()
+	shown.Coverage.Discussion.Gaps[0] = forge.DetachedReply
+	made, _, err := r.Simulate(context.Background(), shown.PlanID, nowOf(r).against())
+	if err != nil || made.Shown.Coverage.Discussion.Gaps[0] != forge.MoreComments {
+		t.Errorf("the gaps are %v (%v)", made.Shown.Coverage.Discussion.Gaps, err)
+	}
+}
+
 // A draft is replaced whole. With it goes the preview, also where the new
 // draft is the same, and a replacement that comes to nothing changes
 // neither.
@@ -493,7 +609,23 @@ func TestReplacingADraft(t *testing.T) {
 		}
 	}
 
-	// What comes to nothing: too wide, or not handed over.
+	// What comes to nothing: against the rules for a draft, too wide, or not
+	// handed over.
+	unsupported := forge.Refusal{Reason: forge.Unsupported}
+	for name, tc := range map[string]struct {
+		draft forge.Draft
+		want  string
+	}{
+		"a summary that nobody sees": {draftOf(forge.Approve, "\u200b"), review.ErrDraftText.Error()},
+		"an empty comment":           {draftOf(forge.Keep, "", ""), review.ErrDraftText.Error()},
+		"eleven texts":               {draftOf(forge.Keep, "s", slices.Repeat([]string{"x"}, 10)...), review.ErrDraftCount.Error()},
+		"no decision":                {draftOf("", "s"), unsupported.Error()},
+		"another decision":           {draftOf("decline", "s"), unsupported.Error()},
+	} {
+		if install, err := r.Replace(tc.draft, anySize); err == nil || err.Error() != tc.want || install != nil {
+			t.Errorf("%s: Replace = %v", name, err)
+		}
+	}
 	var asked []forge.Step
 	if install, err := r.Replace(draftOf(forge.Approve, "s"), func(steps []forge.Step) bool { asked = steps; return false }); !errors.Is(err, review.ErrDraftWide) || install != nil {
 		t.Errorf("a draft that is too wide: %v", err)

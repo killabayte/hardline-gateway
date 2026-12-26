@@ -8,6 +8,7 @@ import (
 	"hash"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/killabayte/hardline-gateway/internal/forge"
@@ -34,7 +35,7 @@ const (
 // The failures of an operation on a draft. Their texts are written here and
 // hold nothing that anybody sent.
 var (
-	ErrDraftText  = errors.New("a text of the draft is blank, too long or no text")
+	ErrDraftText  = errors.New("a text of the draft shows nothing, is too long or is no text")
 	ErrDraftCount = errors.New("the draft has more comments than one may have")
 	// ErrDraftWide: the preview of the draft does not fit one answer.
 	ErrDraftWide = errors.New("the preview of the draft is larger than one answer may be")
@@ -75,24 +76,51 @@ func sorted(names []string) []string {
 	return names
 }
 
+// shows reports whether a reader sees the character: a letter, a digit, a
+// sign or a symbol. Space, control and formatting characters show nothing,
+// and neither do marks without what they stand on, nor the letters and the
+// one symbol that Unicode has for an empty place.
+func shows(r rune) bool {
+	const brailleBlank = '\u2800'
+	return unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) && !unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) && r != brailleBlank
+}
+
 // NewDraft returns the draft with those texts, exactly as they are. A
-// summary that is nil is none. A text that is given has to say something.
+// summary that is nil is none. A text that is given has to have a character
+// that shows.
 func NewDraft(comments []string, summary *string, decision forge.Decision) (forge.Draft, error) {
 	draft := forge.Draft{Comments: slices.Clone(comments), Decision: decision}
-	texts := draft.Comments
 	if summary != nil {
-		draft.Summary = *summary
-		texts = append(slices.Clone(texts), *summary)
-	}
-	if len(texts) > MaxComments {
-		return forge.Draft{}, ErrDraftCount
-	}
-	for _, text := range texts {
-		if len(text) > MaxText || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || strings.TrimSpace(text) == "" {
+		if *summary == "" {
 			return forge.Draft{}, ErrDraftText
 		}
+		draft.Summary = *summary
+	}
+	if err := check(draft); err != nil {
+		return forge.Draft{}, err
 	}
 	return draft, nil
+}
+
+// check holds a draft to the rules for its texts, their number and its
+// decision. An empty summary is none.
+func check(draft forge.Draft) error {
+	texts := slices.Clone(draft.Comments)
+	if draft.Summary != "" {
+		texts = append(texts, draft.Summary)
+	}
+	if len(texts) > MaxComments {
+		return ErrDraftCount
+	}
+	for _, text := range texts {
+		if len(text) > MaxText || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || !strings.ContainsFunc(text, shows) {
+			return ErrDraftText
+		}
+	}
+	if draft.Decision != forge.Keep && draft.Decision != forge.Approve {
+		return &forge.Refusal{Reason: forge.Unsupported}
+	}
+	return nil
 }
 
 // rendered returns the draft with the texts as they are published: with the
@@ -196,6 +224,14 @@ type Preview struct {
 	Submitted bool
 }
 
+// clone returns a preview that shares nothing with this one. What the review
+// keeps of a preview and what it hands out are never the same.
+func (p Preview) clone() Preview {
+	p.Steps, p.Objections = slices.Clone(p.Steps), slices.Clone(p.Objections)
+	p.Coverage.Unread, p.Coverage.Discussion.Gaps = slices.Clone(p.Coverage.Unread), slices.Clone(p.Coverage.Discussion.Gaps)
+	return p
+}
+
 // Begin takes the draft of the review for one operation, up to the end of
 // its settlement. ok is false while another operation has it. end gives it
 // back, and has to be called.
@@ -212,17 +248,26 @@ func (r *Review) Begin() (end func(), ok bool) {
 }
 
 // Terms returns what the review was opened under.
-func (r *Review) Terms() Terms { return r.terms }
+func (r *Review) Terms() Terms {
+	terms := r.terms
+	terms.Grants = slices.Clone(terms.Grants)
+	return terms
+}
 
 // Replace returns what puts the draft in the place of the one that the
 // review has, whole, and forgets the preview, also where the two are equal.
 // Nothing has changed before that is called. fits says whether an answer
-// has room for the preview of the steps.
+// has room for the preview of the steps. A draft that breaks the rules of
+// NewDraft is refused, wherever it comes from.
 //
 // The caller has the draft of the review by Begin.
 func (r *Review) Replace(draft forge.Draft, fits func([]forge.Step) bool) (install func(), err error) {
 	if r.submission != nil {
 		return nil, ErrSubmitted
+	}
+	draft.Comments = slices.Clone(draft.Comments)
+	if err := check(draft); err != nil {
+		return nil, err
 	}
 	if !fits(steps(r.on(), rendered(draft, r.terms.Disclosure))) {
 		return nil, ErrDraftWide
@@ -239,25 +284,30 @@ func (r *Review) Replace(draft forge.Draft, fits func([]forge.Step) bool) (insta
 // terms of the review. The caller has the draft of the review by Begin.
 func (r *Review) Preview(plan Planner) (preview Preview, install func(), err error) {
 	if r.submission != nil {
-		return r.submission.Shown, func() {}, nil
+		return r.submission.Shown.clone(), func() {}, nil
 	}
-	want := rendered(r.draft, r.terms.Disclosure)
-	made, err := plan(forge.State{Pin: r.Pin, Verdict: r.Verdict, Meta: forge.Meta{Author: r.Author}}, want)
+	// What is published is what the draft asks for, all of it, in its order
+	// and nothing else, whatever the adapter makes of it. So the steps are
+	// made here before the adapter is asked, it gets a draft of its own to
+	// work with, and its answer is compared and not kept.
+	asked := rendered(r.draft, r.terms.Disclosure)
+	want := steps(r.on(), asked)
+	asked.Comments = slices.Clone(asked.Comments)
+	made, err := plan(forge.State{Pin: r.Pin, Verdict: r.Verdict, Meta: forge.Meta{Author: r.Author}}, asked)
 	if err != nil {
 		return Preview{}, nil, err
 	}
-	// What is published is what the draft asks for, all of it, in its order
-	// and nothing else, whatever the adapter makes of it.
-	if !slices.Equal(made, steps(r.on(), want)) {
+	if !slices.Equal(made, want) {
 		return Preview{}, nil, ErrPlan
 	}
-	preview = Preview{Steps: made, Coverage: r.Coverage()}
+	preview = Preview{Steps: want, Coverage: r.Coverage()}
 	preview.Objections = objections(r.terms, r.draft, r.Authorship(), r.Verdict, preview.Coverage)
 	if len(preview.Objections) > 0 {
 		return preview, func() { r.current = nil }, nil
 	}
-	preview.PlanID = planID(r.terms, r.Pin, r.Verdict, made)
-	return preview, func() { r.current = &preview }, nil
+	preview.PlanID = planID(r.terms, r.Pin, r.Verdict, want)
+	kept := preview.clone()
+	return preview, func() { r.current = &kept }, nil
 }
 
 // on names the change of the review.
@@ -294,10 +344,10 @@ func planID(terms Terms, pin forge.Pin, verdict forge.Verdict, steps []forge.Ste
 	d.text("hardline plan 1", terms.Provider, terms.Actor,
 		pin.Repo.Name, pin.Repo.ID, pin.Change, pin.Source, pin.Destination, pin.SourceBranch, pin.TargetBranch, string(pin.Semantics), pin.Base,
 		string(verdict), terms.Mode)
-	d.number(len(terms.Grants))
+	d.number(int64(len(terms.Grants)))
 	d.text(sorted(terms.Grants)...)
 	d.text(map[bool]string{true: "on", false: "off"}[terms.Disclosure])
-	d.number(len(steps))
+	d.number(int64(len(steps)))
 	for _, step := range steps {
 		d.text(string(step.Kind), step.On.Repo.Name, step.On.Repo.ID, step.On.Change, step.Body)
 	}
@@ -308,7 +358,7 @@ func planID(terms Terms, pin forge.Pin, verdict forge.Verdict, steps []forge.Ste
 // the next begins is a part of what is hashed.
 type digest struct{ hash.Hash }
 
-func (d digest) number(n int) {
+func (d digest) number(n int64) {
 	var bytes [8]byte
 	binary.BigEndian.PutUint64(bytes[:], uint64(n))
 	d.Write(bytes[:])
@@ -316,7 +366,7 @@ func (d digest) number(n int) {
 
 func (d digest) text(texts ...string) {
 	for _, text := range texts {
-		d.number(len(text))
+		d.number(int64(len(text)))
 		d.Write([]byte(text))
 	}
 }

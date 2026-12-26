@@ -20,7 +20,7 @@ const (
 	saidArguments  = "the arguments are not what this tool takes"
 	saidPlaced     = "anchor_id and reply_to are not supported in this release. Every comment is a general one. The draft was not changed"
 	saidLater      = "this decision is not supported in this release, which takes keep and approve. The draft was not changed"
-	saidText       = "a text of the draft is blank, has more than 4096 bytes or holds a character that is none. The draft was not changed"
+	saidText       = "a text of the draft shows nothing, has more than 4096 bytes or holds a character that is none. The draft was not changed"
 	saidCount      = "a draft has at most ten comments, the summary included. The draft was not changed"
 	saidWide       = "the preview of this draft would be larger than one answer of this release may be. The draft was not changed. Write shorter texts"
 	saidSubmitted  = "this review was submitted. It takes no other draft and no other plan. Open a fresh review"
@@ -284,6 +284,7 @@ func TestADraftThatIsRefusedChangesNothing(t *testing.T) {
 		"a member of no tool":                 {with(`"comments": [], "decision": "keep", "force": "yes"`), saidArguments},
 		"a summary that is empty":             {with(`"comments": [], "decision": "keep", "summary": ""`), saidText},
 		"a comment of space":                  {comments(`[{"body": " \n"}]`), saidText},
+		"a summary that nobody sees":          {with(`"comments": [], "decision": "approve", "summary": "\u200b"`), saidText},
 		"a comment that is too long":          {comments(`[{"body": "` + x + `"}]`), saidText},
 		"a comment with a NUL":                {comments(`[{"body": "a\u0000"}]`), saidText},
 		"eleven comments":                     {comments(`[` + strings.TrimSuffix(strings.Repeat(`{"body": "a"},`, 11), ",") + `]`), saidCount},
@@ -559,13 +560,14 @@ func TestEveryDraftThatIsTakenCanBeShown(t *testing.T) {
 			t.Parallel()
 			s := start(t, st, cfg)
 			id := text(t, s.open().value, "review_id")
-			taken, refused := 0, 10*4096/len(unit)+1
+			taken, refused := 0, 10*(4095/len(unit))+1
 			for refused-taken > 1 {
 				n := (taken + refused) / 2
 				var comments []string
 				for left := n; left > 0; {
-					k := min(left, 4096/len(unit))
-					comments, left = append(comments, strings.Repeat(unit, k)), left-k
+					k := min(left, 4095/len(unit))
+					// Each text begins with a letter, since one has to show.
+					comments, left = append(comments, "a"+strings.Repeat(unit, k)), left-k
 				}
 				got := s.call("set_draft", draft(id, "keep", "", comments...))
 				switch {
@@ -581,10 +583,57 @@ func TestEveryDraftThatIsTakenCanBeShown(t *testing.T) {
 					}
 				}
 			}
-			if taken == 0 || taken*len(unit) >= 10*4096 {
+			if taken == 0 || taken == 10*(4095/len(unit)) {
 				t.Errorf("%s: the edge was not found: %d", name, taken)
 			}
 			t.Logf("%s: %d bytes in all are taken, %d are not (the limit of an answer is %d)", name, taken*len(unit), refused*len(unit), mcpserver.ResultLimit)
 		})
 	}
+}
+
+// Every review that is open can be shown and cleared from its first moment:
+// a change whose own words leave no room for the empty preview is refused
+// when it is opened, and holds no place. Its branch name is what is long
+// here, since an answer never cuts one.
+func TestEveryReviewThatIsOpenedCanBeShown(t *testing.T) {
+	cfg := configuredAs(t, both)
+	st := newStand(t)
+	named := func(n int) {
+		st.set(func(s *stand) { s.files, s.title, s.description, s.branch = nil, "", "", strings.Repeat("x", n) })
+	}
+	open := map[string]any{"repo": "trial", "change": "7"}
+	const wide = "the review is larger than one answer of this release may be"
+	taken, refused := 1, 31440
+	for refused-taken > 1 {
+		n := (taken + refused) / 2
+		named(n)
+		s := start(t, st, cfg)
+		opened := s.call("open_review", open)
+		if opened.failed {
+			if refused = n; opened.text != wide {
+				t.Fatalf("a name of %d: %s", n, opened.text)
+			}
+			continue
+		}
+		taken = n
+		id := text(t, opened.value, "review_id")
+		shown := s.succeeds("show_draft", map[string]any{"review_id": id})
+		if !equalJSON(at(t, shown.value, "policy", "refusals"), []string{"nothing_to_submit"}) {
+			t.Fatalf("a name of %d: %s", n, shown.text)
+		}
+		s.succeeds("set_draft", draft(id, "keep", ""))
+	}
+	t.Logf("a branch name of %d is taken, one of %d is not", taken, refused)
+
+	// One session: more refusals than reviews may be open, and a place for
+	// the next one.
+	s := start(t, st, cfg)
+	for _, n := range append(slices.Repeat([]int{refused}, mcpserver.MaxReviews), 31440) {
+		named(n)
+		if got := s.call("open_review", open); !got.failed || got.text != wide {
+			t.Fatalf("a name of %d: %s", n, got.text)
+		}
+	}
+	named(20)
+	s.succeeds("show_draft", map[string]any{"review_id": text(t, s.open().value, "review_id")})
 }

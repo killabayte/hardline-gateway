@@ -29,7 +29,9 @@ func ValidChange(change string) bool { return changeID.MatchString(change) }
 
 // Inspect reads what a pull request is now and returns its pin, what it says
 // of itself, and the verdict that the account with the identity actor has
-// given on it.
+// given on it. The actor is named as this adapter names every account, in
+// lower case, and nothing is asked for another spelling: whoever compares
+// the actor with the author of the change compares two texts.
 //
 // A pull request names its two revisions by twelve characters. The pin
 // holds full identities, and each is tied to the pull request twice: the
@@ -37,7 +39,7 @@ func ValidChange(change string) bool { return changeID.MatchString(change) }
 // the branch that the pull request names on that side ends at that commit.
 // Where the two disagree, the revision is not resolved.
 func (c *Client) Inspect(ctx context.Context, change forge.ChangeRef, actor string) (forge.State, error) {
-	if c.repo == nil || *c.repo != change.Repo || !identity.MatchString(actor) {
+	if c.repo == nil || *c.repo != change.Repo || !identity.MatchString(actor) || actor != strings.ToLower(actor) {
 		return forge.State{}, unsendable()
 	}
 	if !changeID.MatchString(change.Change) {
@@ -89,7 +91,7 @@ func (c *Client) Inspect(ctx context.Context, change forge.ChangeRef, actor stri
 	case pr.Description != nil:
 		meta.Description = *pr.Description
 	}
-	verdict, ok := verdictOf(pr.Participants, strings.ToLower(actor))
+	verdict, ok := verdictOf(pr.Participants, actor)
 	if !ok {
 		return forge.State{}, &forge.Refusal{Reason: forge.Malformed}
 	}
@@ -185,8 +187,8 @@ type participant struct {
 	State jsontext.Value `json:"state"`
 }
 
-// verdictOf returns the verdict of the account with the identity actor,
-// which is in lower case. ok is false when the list does not show one
+// verdictOf returns the verdict of the account with the identity actor. ok
+// is false when the list does not show one
 // beyond doubt: a list that is missing, an entry without an identity or with
 // one that another entry has, and an entry whose two members about the
 // verdict are missing, unknown or contradict each other. Every entry has to

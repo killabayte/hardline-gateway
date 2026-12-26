@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"sync"
 	"unicode/utf8"
 
@@ -310,7 +311,7 @@ func (r *Review) coverage(file *File, page, talk int) Coverage {
 			c.PatchesDelivered++
 		}
 	}
-	c.Discussion = Discussion{Gaps: r.gaps, Cut: r.cut, Pages: len(r.talk)}
+	c.Discussion = Discussion{Gaps: slices.Clone(r.gaps), Cut: r.cut, Pages: len(r.talk)}
 	for i, read := range r.talkRead {
 		if read || i == talk {
 			c.Discussion.Delivered++

@@ -505,10 +505,6 @@ func TestInspectReadsTheVerdictOfTheActor(t *testing.T) {
 			if err != nil || state.Verdict != tc.want || state.Pin != s.pin() {
 				t.Errorf("Inspect = %+v, %v; want the verdict %q", state, err, tc.want)
 			}
-			// The configuration may write the identity in capitals.
-			if state, err := s.client.Inspect(context.Background(), s.change(), strings.ToUpper(actor)); err != nil || state.Verdict != tc.want {
-				t.Errorf("for the identity in capitals: Inspect = %+v, %v", state, err)
-			}
 		})
 	}
 	user := `"user": {"uuid": "` + actor + `"}`
@@ -552,9 +548,11 @@ func TestInspectReadsTheVerdictOfTheActor(t *testing.T) {
 			onlyOrigin(t, s.fixture, 1)
 		})
 	}
-	// For no account there is no verdict, and nothing is asked.
+	// For no account there is no verdict, and nothing is asked. Another
+	// spelling than that of the adapter is none: the core compares the actor
+	// with the author by the text.
 	s := newScene(t, "complete")
-	for _, nobody := range []string{"", "someone", strings.Trim(actor, "{}")} {
+	for _, nobody := range []string{"", "someone", strings.Trim(actor, "{}"), strings.ToUpper(actor)} {
 		if state, err := s.client.Inspect(context.Background(), s.change(), nobody); why(t, err) != forge.Unavailable || cause(err) != bitbucket.Destination || state != (forge.State{}) {
 			t.Errorf("for %q: Inspect = %+v, %v", nobody, state, err)
 		}

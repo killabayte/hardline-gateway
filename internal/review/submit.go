@@ -47,6 +47,12 @@ type Submission struct {
 	Shown Preview
 }
 
+// clone returns a submission that shares nothing with this one.
+func (s Submission) clone() Submission {
+	s.Steps, s.Shown = slices.Clone(s.Steps), s.Shown.clone()
+	return s
+}
+
 // Against is what a submission is checked against.
 type Against struct {
 	// Terms reads the configuration of the owner anew.
@@ -79,7 +85,7 @@ func (r *Review) Simulate(ctx context.Context, plan string, against Against) (ma
 		if r.submission.PlanID != plan {
 			return Submission{}, nil, ErrOtherPlan
 		}
-		return *r.submission, func() {}, nil
+		return r.submission.clone(), func() {}, nil
 	}
 	if r.current == nil || r.current.PlanID != plan {
 		return Submission{}, nil, ErrNotCurrent
@@ -116,7 +122,7 @@ func (r *Review) Simulate(ctx context.Context, plan string, against Against) (ma
 		return Submission{}, nil, ErrVerdictMoved
 	}
 
-	shown := *r.current
+	shown := r.current.clone()
 	shown.Submitted, shown.Coverage = true, r.Coverage()
 	if len(objections(terms, r.draft, r.Authorship(), state.Verdict, shown.Coverage)) > 0 {
 		return Submission{}, nil, ErrPolicy
@@ -142,7 +148,8 @@ func (r *Review) Simulate(ctx context.Context, plan string, against Against) (ma
 	for _, step := range shown.Steps {
 		made.Steps = append(made.Steps, step.Kind)
 	}
-	return made, func() { r.submission = &made }, nil
+	kept := made.clone()
+	return made, func() { r.submission = &kept }, nil
 }
 
 // discussionPrint is a digest of what a discussion says: of each comment
@@ -166,13 +173,13 @@ func discussionPrint(set forge.ThreadSet) [sha256.Size]byte {
 	slices.SortFunc(comments, func(a, b settled) int { return strings.Compare(a.ID, b.ID) })
 
 	d := digest{sha256.New()}
-	flag := func(on bool) { d.number(map[bool]int{true: 1}[on]) }
+	flag := func(on bool) { d.number(map[bool]int64{true: 1}[on]) }
 	line := func(n *int64) {
 		if flag(n != nil); n != nil {
-			d.number(int(*n))
+			d.number(*n)
 		}
 	}
-	d.number(len(comments))
+	d.number(int64(len(comments)))
 	for _, c := range comments {
 		d.text(c.ID, c.Parent, c.Author.ID, c.Body, string(c.resolution))
 		flag(c.Deleted)

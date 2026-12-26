@@ -55,8 +55,9 @@ func members(value []byte, names ...string) (map[string]jsontext.Value, bool) {
 // textAt reads the member with that name, which has to be there and to be a
 // text. A null is none.
 func textAt(object map[string]jsontext.Value, name string) (text string, ok bool) {
-	value, given := object[name]
-	return text, given && value.Kind() == '"' && json.Unmarshal(value, &text) == nil
+	value := object[name]
+	ok = value.Kind() == '"' && json.Unmarshal(value, &text) == nil
+	return text, ok
 }
 
 // draftArguments reads the arguments of set_draft. What a later release will
@@ -331,7 +332,8 @@ func submissionOf(r *review.Review, made review.Submission) submissionOut {
 
 // previewFits reports whether an answer has room for the preview of those
 // steps, whatever the policy and the coverage say by the time that it is
-// asked for.
+// asked for. Of no steps it is the preview of the empty draft, which every
+// review begins with.
 func previewFits(r *review.Review, steps []forge.Step) bool {
 	out := previewOf(r, review.Preview{Steps: steps, Objections: review.Objections(), PlanID: strings.Repeat("f", review.PlanWidth)})
 	out.Coverage = widestCoverage

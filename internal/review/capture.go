@@ -13,6 +13,8 @@ import (
 type Source interface {
 	// Inspect says what the change is now: its pin, with full revisions,
 	// and the verdict that the account with the identity actor has given.
+	// The actor is named in the one spelling that the source itself uses
+	// for the identities that it returns. Another spelling is refused.
 	Inspect(ctx context.Context, change forge.ChangeRef, actor string) (forge.State, error)
 	// Compare returns the difference of a pin.
 	Compare(ctx context.Context, pin forge.Pin) (forge.Comparison, error)

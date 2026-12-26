@@ -1,8 +1,10 @@
 package review
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"hash"
 	"testing"
 
 	"github.com/killabayte/hardline-gateway/internal/forge"
@@ -44,5 +46,33 @@ func TestThePolicyStandsAtTheSubmissionToo(t *testing.T) {
 	r.draft.Decision = forge.Keep
 	if _, _, err := r.Simulate(context.Background(), "plan_1", against); err != nil {
 		t.Errorf("a comment without coverage: %v", err)
+	}
+}
+
+// written is a hash that keeps what it is given.
+type written struct {
+	hash.Hash
+	bytes []byte
+}
+
+func (w *written) Write(p []byte) (int, error) {
+	w.bytes = append(w.bytes, p...)
+	return len(p), nil
+}
+
+// A number goes into a digest with all of its 64 bits, whatever machine this
+// is built for. On one of 32 bits this test would not compile if a number
+// were taken as an int.
+func TestANumberInADigestIsWhole(t *testing.T) {
+	for n, want := range map[int64][]byte{
+		1:         {0, 0, 0, 0, 0, 0, 0, 1},
+		1<<32 + 1: {0, 0, 0, 1, 0, 0, 0, 1},
+		-1:        {255, 255, 255, 255, 255, 255, 255, 255},
+	} {
+		w := &written{}
+		digest{w}.number(n)
+		if !bytes.Equal(w.bytes, want) {
+			t.Errorf("%d is written as %v", n, w.bytes)
+		}
 	}
 }

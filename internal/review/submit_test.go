@@ -116,7 +116,7 @@ func TestAStalePlan(t *testing.T) {
 	comments := func(change func([]forge.Comment)) func(*now) {
 		return discussion(func(d *forge.ThreadSet) { change(d.Threads[0].Comments) })
 	}
-	seven := int64(7)
+	seven, far := int64(7), int64(1)<<32+2
 	for name, tc := range map[string]struct {
 		change func(*now)
 		want   error
@@ -173,8 +173,10 @@ func TestAStalePlan(t *testing.T) {
 		"a comment in another file":     {comments(func(c []forge.Comment) { c[0].Inline.Path = "b" }), review.ErrDiscussionMoved, all, true},
 		"a comment on another old line": {comments(func(c []forge.Comment) { c[0].Inline.From = &seven }), review.ErrDiscussionMoved, all, true},
 		"a comment on another new line": {comments(func(c []forge.Comment) { c[0].Inline.To = &seven }), review.ErrDiscussionMoved, all, true},
-		"another first old line":        {comments(func(c []forge.Comment) { c[0].Inline.StartFrom = &seven }), review.ErrDiscussionMoved, all, true},
-		"another first new line":        {comments(func(c []forge.Comment) { c[0].Inline.StartTo = nil }), review.ErrDiscussionMoved, all, true},
+		// The same number as before in its lower 32 bits.
+		"a comment on a line far off": {comments(func(c []forge.Comment) { c[0].Inline.To = &far }), review.ErrDiscussionMoved, all, true},
+		"another first old line":      {comments(func(c []forge.Comment) { c[0].Inline.StartFrom = &seven }), review.ErrDiscussionMoved, all, true},
+		"another first new line":      {comments(func(c []forge.Comment) { c[0].Inline.StartTo = nil }), review.ErrDiscussionMoved, all, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, draft := range []forge.Draft{approval, commentOnly} {

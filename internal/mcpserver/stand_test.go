@@ -63,7 +63,8 @@ type stand struct {
 	authorID    string // the member uuid of the author, with its comma, or nothing
 	verdicts    string // the list of the participants
 	state       string // of the pull request
-	head        string // the full revision of the source branch
+	branch      string // the source branch
+	head        string // and its full revision
 	files       []added
 	comments    string         // the whole answer to the request for the comments
 	status      map[string]int // a path to the status that it is answered with
@@ -127,13 +128,13 @@ func (s *stand) serve(w http.ResponseWriter, r *http.Request) {
 	case byName + "pullrequests/7":
 		answer = `{"type": "pullrequest", "id": 7, "state": "` + s.state + `", "title": ` + quote(s.title) + `, "summary": {"raw": ` + quote(s.description) + `},
 			"author": {` + s.authorID + `"display_name": ` + quote(s.author) + `}, "participants": ` + s.verdicts + `,
-			"source": ` + side("feature/one", s.head) + `, "destination": ` + side("main", target) + `}`
+			"source": ` + side(s.branch, s.head) + `, "destination": ` + side("main", target) + `}`
 	case byName + "commit/" + s.head[:12]:
 		answer = commit(s.head)
 	case byName + "commit/" + target[:12]:
 		answer = commit(target)
 	case byID + "refs/branches":
-		answer = `{"pagelen": 10, "page": 1, "size": 2, "values": [` + branch("feature/one", s.head) + `,` + branch("main", target) + `]}`
+		answer = `{"pagelen": 10, "page": 1, "size": 2, "values": [` + branch(s.branch, s.head) + `,` + branch("main", target) + `]}`
 	case byID + "diffstat/" + source + ".." + target:
 		var entries []string
 		for _, f := range s.files {
@@ -525,7 +526,7 @@ func (s *stand) usualAnswers() {
 		s.files = []added{{path: "one.txt", lines: []string{"first", "second"}}}
 		s.comments = page()
 		s.authorID, s.verdicts = `"uuid": "`+stranger+`", `, `[]`
-		s.state, s.head = "OPEN", source
+		s.state, s.branch, s.head = "OPEN", "feature/one", source
 	})
 }
 

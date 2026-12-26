@@ -41,7 +41,7 @@ const (
 	textBusy            = "another call works with the draft of this review. This one changed nothing"
 	textPlacedComment   = "anchor_id and reply_to are not supported in this release. Every comment is a general one. The draft was not changed"
 	textLaterDecision   = "this decision is not supported in this release, which takes keep and approve. The draft was not changed"
-	textDraftText       = "a text of the draft is blank, has more than 4096 bytes or holds a character that is none. The draft was not changed"
+	textDraftText       = "a text of the draft shows nothing, has more than 4096 bytes or holds a character that is none. The draft was not changed"
 	textDraftCount      = "a draft has at most ten comments, the summary included. The draft was not changed"
 	textDraftWide       = "the preview of this draft would be larger than one answer of this release may be. The draft was not changed. Write shorter texts"
 	textSubmitted       = "this review was submitted. It takes no other draft and no other plan. Open a fresh review"
