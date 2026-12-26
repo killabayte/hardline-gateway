@@ -6,7 +6,7 @@ Hardline lets a local agent review a proposed change and act on your behalf, wit
 
 The repository is `hardline-gateway`. The product is called Hardline for short, and its command is `hardline`.
 
-**Status** · Early development. The executable keeps the private configuration, stores your Bitbucket API token, binds your account and your repositories to their identities on Bitbucket Cloud and checks all of that. It has no review tools yet, so an agent can do nothing through it. Its requests to Bitbucket are tested against a local stand-in and have not been tried with a real token yet. The [roadmap](docs/ROADMAP.md) lists the work, Bitbucket Cloud first.
+**Status** · Early development. The executable keeps the private configuration, stores your Bitbucket API token, binds your account and your repositories to their identities on Bitbucket Cloud and checks all of that. An agent can open a pull request through it and read what was captured: the changed files, their patches and the discussion. It cannot draft, comment or approve yet. Its requests to Bitbucket are tested against a local stand-in and have not been tried with a real token yet. The [roadmap](docs/ROADMAP.md) lists the work, Bitbucket Cloud first.
 
 ## What it is
 
@@ -69,7 +69,7 @@ A later `auth` replaces the stored token and binds what is still unbound. It doe
 
 `doctor` checks the configuration, the token, the account and every repository, bound earlier or not. It reads only. It compares what Bitbucket says with the recorded identities, so it reports a token of another account and a name that now leads to another repository.
 
-`hardline mcp` is the command an MCP client starts. It refuses to start on a configuration that is invalid or open to other users. Today it offers no tools.
+`hardline mcp` is the command an MCP client starts. It refuses to start on a configuration that is invalid or open to other users. Today it offers three tools, and all three only read: `open_review` captures a pull request of a configured repository, `read_patch` hands out the patch of one changed file page by page, and `list_threads` hands out the discussion. The tools that draft and publish a review do not exist yet, so nothing can be written through it.
 
 ### The token
 

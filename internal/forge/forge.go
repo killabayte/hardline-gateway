@@ -288,6 +288,15 @@ type Refusal struct {
 	Cause error
 }
 
+// Fixed is an error whose text is one of a fixed set that is written in
+// this program: it holds nothing that a provider sent and nothing of a
+// request. An error says so of itself by this method, and whoever hands the
+// text of a failure to an agent asks for it.
+type Fixed interface {
+	error
+	FixedText()
+}
+
 func (r *Refusal) Error() string {
 	text := r.Reason.text()
 	if r.Cause != nil {
@@ -317,7 +326,7 @@ func (r Reason) text() string {
 	case ManyPages:
 		return "the list of changed files has more than one page, which this release does not read"
 	case TooLarge:
-		return "the comparison is larger than this release reads"
+		return "an answer of the forge is larger than this release reads"
 	case Malformed:
 		return "an answer of the forge is not what its request expects"
 	case Inconsistent:

@@ -102,7 +102,7 @@ func (p *program) run(args []string) int {
 	case "doctor":
 		return p.runDoctor(rest)
 	case "mcp":
-		return runMCP(rest, stderr)
+		return p.runMCP(rest)
 	case "version", "help", "-h", "--help":
 		if len(rest) > 0 {
 			return usageError(stderr, command+" takes no arguments")
@@ -339,7 +339,13 @@ func (p *program) configOnly(command string, args []string) (path string, code i
 	return path, exitOK, true
 }
 
-func runMCP(args []string, stderr io.Writer) int {
+// runMCP serves the protocol until the client leaves.
+//
+// The configuration is loaded once, and the server goes by it for as long as
+// it runs. Starting reads no credential and sends nothing: both wait for the
+// first review that is opened.
+func (p *program) runMCP(args []string) int {
+	stderr := p.stderr
 	flags := newFlags("mcp", stderr)
 	var configPath once
 	flags.Var(&configPath, "config", "")
@@ -354,13 +360,14 @@ func runMCP(args []string, stderr io.Writer) int {
 		return failure(stderr, err)
 	}
 	// An invalid configuration serves nothing.
-	if _, err := config.Load(path); err != nil {
+	cfg, err := config.Load(path)
+	if err != nil {
 		return failure(stderr, err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err = mcpserver.Run(ctx, version)
+	err = mcpserver.Run(ctx, p.serving(cfg))
 	if err != nil && ctx.Err() == nil {
 		return failure(stderr, err)
 	}

@@ -410,6 +410,12 @@ func (e *Error) Error() string {
 	}
 }
 
+// FixedText marks the error as one whose text is written here: see
+// [forge.Fixed].
+func (e *Error) FixedText() {}
+
+var _ forge.Fixed = (*Error)(nil)
+
 // Is lets a caller ask an interrupted or late request for the error of its
 // context, without the text of anything else.
 func (e *Error) Is(target error) bool {

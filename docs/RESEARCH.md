@@ -51,6 +51,24 @@ The second column says what capture does where it can notice that an assumption 
 | Git writes a path with a control character, a quote or a backslash in quotes, and one with a byte outside ASCII in quotes or plainly, as it is set up. Which of the two Bitbucket does is not known. | Both are read. A path in quotes is a gap of its file, since this release does not unquote. |
 | `attributes` is absent, null, one word or a list of words. | Another form, also a list with an element that is no word, refuses the capture as malformed. A word that is not known is a gap of its file. A nested repository that the list does not mark is still known by its mode in the patch, and is a gap. |
 
+### What the discussion assumes
+
+The discussion is read from one request, `GET pullrequests/{id}/comments?pagelen=100`, and tested against answers in the form of the [API description](https://api.bitbucket.org/swagger.json), read on 26 December 2026. No comment of a real pull request was read. All of the following is **unverified** against Bitbucket itself. The order of the comments is what the description documents. Everything else is the reading of a schema, and nothing here was observed at the live provider.
+
+| Assumption | If it does not hold |
+| --- | --- |
+| The request may name the repository by its UUID, takes `pagelen=100`, and answers with one page of general comments, inline comments and replies together. | The request fails, or the answer is not a first page in the documented form, and the capture is refused. |
+| The comments come oldest first. | Nothing depends on it. Threads are built from the `parent` of each comment, wherever in the page it stands, and their order is the order of their first comments in the answer. |
+| A page that holds everything has no `next`, and its `size`, where it gives one, is the number of its comments. | A page with a `next` or a larger `size` is a discussion captured in part. **Not noticed:** a page that names neither and still leaves comments out. Capture would take it as whole. This includes a page of exactly 100 comments. |
+| `pagelen` in the answer is the size of the page that was served. The forge may serve fewer than were asked for. | Any value from the number of comments on the page up to 100 is accepted. Another value refuses the capture. |
+| A deleted comment stays in the list with `deleted: true`, so its answers keep their parent. | Answers whose parent is not in the page become fragments, and the discussion is captured in part. |
+| A comment that is not deleted has `content.raw`, the text as its author wrote it. | A comment without it refuses the capture as malformed. The text of a deleted comment is not kept, whatever the answer holds. |
+| The list holds the pending comments of the account that asks, with `pending: true`, and none of another account. | A pending comment is handed out marked as such. **Not noticed:** a pending comment of somebody else, or one without the mark. |
+| `user`, `created_on` and `updated_on` may be missing, as for a deleted account. | They are optional. A `user` whose `uuid` is not a UUID refuses the capture. |
+| A thread is resolved where its first comment has a `resolution`. An answer does not carry one. | **Not noticed.** A resolution on an answer alone is not read, and the thread is handed out as unresolved. |
+| `parent.id` names a comment of the same pull request. | A parent that is not in the page makes a fragment. A comment whose `pullrequest.id` is another one refuses the capture. |
+| `summary.raw` of a pull request is its description as written, and `description` is the same text where `summary` is missing. | A pull request with neither is handed out with an empty description. |
+
 ## Other providers
 
 None of these is built. They show that the review contract must not assume Bitbucket's shape. All three are from documentation and untested.
