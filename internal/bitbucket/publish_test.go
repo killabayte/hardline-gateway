@@ -199,8 +199,8 @@ func TestWhatAnAnswerToAWriteEstablishes(t *testing.T) {
 		"changes requested":               {approval(actor, false, `"changes_requested"`), unknown, bitbucket.Malformed},
 		"approved, by one word of two":    {approval(actor, true, "null"), unknown, bitbucket.Malformed},
 		"approved, by the other":          {approval(actor, false, `"approved"`), unknown, bitbucket.Malformed},
-		"approved, and no state":          {ok(`{"user": {"uuid": "` + actor + `"}, "approved": true}`), unknown, bitbucket.Malformed},
-		"a state, and not approved":       {ok(`{"user": {"uuid": "` + actor + `"}, "state": "approved"}`), unknown, bitbucket.Malformed},
+		"approved, and no state":          {ok(`{"type": "participant", "user": {"uuid": "` + actor + `"}, "approved": true}`), unknown, bitbucket.Malformed},
+		"a state, and not approved":       {ok(`{"type": "participant", "user": {"uuid": "` + actor + `"}, "state": "approved"}`), unknown, bitbucket.Malformed},
 		"no answer in JSON":               {plain(participantJSON(actor, "REVIEWER", true, `"approved"`)), unknown, bitbucket.Malformed},
 		"an empty answer":                 {ok(""), unknown, bitbucket.Malformed},
 		"an answer that is cut off":       {cutOff(200), unknown, bitbucket.Connection},
@@ -332,6 +332,82 @@ func TestAnAnswerToAWriteThatComesTooLate(t *testing.T) {
 				}
 				if receipt, err := p.Send(ctx, forge.Pin{Repo: bound, Change: "7"}, step); receipt != (forge.Receipt{}) || err == nil || kind(t, err) != want {
 					t.Errorf("Send = %+v, %v", receipt, err)
+				}
+			})
+		}
+	}
+}
+
+// tardy is a context whose time passes without anybody hearing of it, as it
+// is for the moment between the end of the time and the call that says so.
+type tardy struct {
+	context.Context
+	by time.Time
+}
+
+func (c tardy) Deadline() (time.Time, bool) { return c.by, true }
+
+// What decides whether an answer came in time is the clock, and not whether
+// the context knows it yet: for one that confirms a write, for one that
+// refuses it, and for one that was read.
+func TestAnAnswerAfterATimeThatNobodyHasEndedYet(t *testing.T) {
+	send := func(kind forge.StepKind, text string) func(context.Context, *bitbucket.Client) (bool, error) {
+		return func(ctx context.Context, client *bitbucket.Client) (bool, error) {
+			p, err := client.Publisher(bound, actor)
+			if err != nil {
+				return false, err
+			}
+			receipt, err := p.Send(ctx, forge.Pin{Repo: bound, Change: "7"}, forge.Step{Kind: kind, Body: text, On: forge.ChangeRef{Repo: bound, Change: "7"}})
+			return receipt != (forge.Receipt{}), err
+		}
+	}
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		ask    func(context.Context, *bitbucket.Client) (known bool, err error)
+	}{
+		"a comment":            {201, made("x", nil), send(forge.StepComment, "x")},
+		"an approval":          {200, participantJSON(actor, "REVIEWER", true, `"approved"`), send(forge.StepApprove, "")},
+		"a comment, refused":   {403, "", send(forge.StepComment, "x")},
+		"an approval, refused": {404, "", send(forge.StepApprove, "")},
+		"whose the credential is": {200, user(actor), func(ctx context.Context, client *bitbucket.Client) (bool, error) {
+			_, err := client.Viewer(ctx)
+			return err == nil, err
+		}},
+	} {
+		for late, want := range map[bool]bitbucket.Kind{false: 0, true: bitbucket.Timeout} {
+			t.Run(name+map[bool]string{false: ", in time", true: ", late"}[late], func(t *testing.T) {
+				t.Parallel()
+				ctx := tardy{context.Background(), time.Now().Add(time.Minute)}
+				if late {
+					ctx.by = time.Now().Add(time.Second)
+				}
+				fixture := bitbuckettest.Start(t, "api.bitbucket.org", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					// All but the end of a success is there before.
+					if tc.body != "" {
+						w.WriteHeader(tc.status)
+						io.WriteString(w, tc.body[:len(tc.body)-1])
+						w.(http.Flusher).Flush()
+					}
+					if late {
+						time.Sleep(time.Until(ctx.by) + 50*time.Millisecond)
+					}
+					if tc.body == "" {
+						w.WriteHeader(tc.status)
+						return
+					}
+					io.WriteString(w, tc.body[len(tc.body)-1:])
+				}))
+				known, err := tc.ask(ctx, bitbucket.New(token(t), "test", fixture.Network))
+				if ctx.Err() != nil || len(fixture.Requests()) != 1 {
+					t.Fatalf("the context says %v, and %d requests arrived", ctx.Err(), len(fixture.Requests()))
+				}
+				switch {
+				case !late && (!known || err != nil):
+					t.Errorf("an answer in time gives %t, %v", known, err)
+				case late && (known || err == nil || kind(t, err) != want):
+					t.Errorf("an answer after the time gives %t, %v", known, err)
 				}
 			})
 		}

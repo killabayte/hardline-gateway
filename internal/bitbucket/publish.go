@@ -201,8 +201,8 @@ func (p *Publisher) post(ctx context.Context, rest string, body []byte, want int
 	defer cancel()
 	refused, err = p.exchange(ctx, rest, body, want, refusals, into)
 	// As for a request that reads: what came when the time was over is no
-	// answer.
-	if ctx.Err() != nil {
+	// answer, neither one that confirms nor one that refuses.
+	if ended(ctx) != nil {
 		return false, failed(ctx, nil)
 	}
 	return refused, err

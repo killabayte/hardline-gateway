@@ -301,7 +301,7 @@ func (c *Client) fetch(ctx context.Context, path, query, media string, limit int
 	// exchange gave. A server may end its answer in good order when the
 	// client hangs up, and that end may still arrive: what was read then is
 	// not an answer in time, and neither is what such an answer lacks.
-	if ctx.Err() != nil {
+	if ended(ctx) != nil {
 		return nil, failed(ctx, nil)
 	}
 	return data, err
@@ -460,7 +460,7 @@ func (e *Error) Is(target error) bool {
 // this package. Only while the context lives does the error itself say what
 // failed.
 func failed(ctx context.Context, err error) *Error {
-	switch ctx.Err() {
+	switch ended(ctx) {
 	case context.Canceled:
 		return &Error{Kind: Interrupted}
 	case context.DeadlineExceeded:
@@ -468,6 +468,18 @@ func failed(ctx context.Context, err error) *Error {
 	default:
 		return failure(err)
 	}
+}
+
+// ended returns why a context has ended, or nil while it lives. Its time is
+// over when the clock says so, which the context may hear a moment later.
+func ended(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if by, limited := ctx.Deadline(); limited && !time.Now().Before(by) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // failure names the class of an error of the network. The text of the
