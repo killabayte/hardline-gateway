@@ -125,6 +125,10 @@ type Review struct {
 	// kept.
 	gaps []forge.DiscussionGap
 	cut  bool
+	// room is how many comments may be added before the provider does not
+	// give the discussion whole any more. It is negative where there are too
+	// many already.
+	room int
 	// size is how many bytes of content the review holds.
 	size int
 

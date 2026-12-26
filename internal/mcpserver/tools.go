@@ -94,8 +94,10 @@ func (g *gateway) tools() []tool {
 		},
 		{
 			name: "submit_review",
-			description: "Submit the plan that show_draft returned last for an open review. This release only simulates: it checks that the pull request, the configuration and, for an approval, the discussion are still as they were captured, and publishes nothing. " +
-				"Every step comes back with the outcome simulated. A repository in live mode is refused. A submitted review is closed for further drafts, and submitting the same plan again returns the same result with replayed set. " +
+			description: "Submit the plan that show_draft returned last for an open review. First it is checked that the pull request, the configuration and, for an approval, the discussion are still as they were captured. " +
+				"For a repository in dry-run mode nothing is published, and every step comes back with the outcome simulated. For one in live mode the comments, the summary and the approval are published in the name of the owner: each is sent once, the approval last, and nothing more is sent after a step that is not confirmed. " +
+				"result says what became of the plan, verification whether the pull request is still what was reviewed, and recovery what can be done where something can. Never submit another plan to get around a result. " +
+				"A submitted review is closed for further drafts, and submitting the same plan again publishes nothing and returns the same result with replayed set. " +
 				"The submission is recorded on the machine of the owner under its submission_id, with the texts of the plan." + data,
 			required: []string{"review_id", "plan_id"},
 			about: map[string]string{

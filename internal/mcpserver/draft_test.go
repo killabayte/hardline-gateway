@@ -26,7 +26,7 @@ const (
 	saidWide       = "the preview of this draft would be larger than one answer of this release may be. The draft was not changed. Write shorter texts"
 	saidSubmitted  = "this review was submitted. It takes no other draft and no other plan. Open a fresh review"
 	saidNotCurrent = "this is not the plan of the current preview of the review. Call show_draft and submit the plan_id that it returns"
-	saidLive       = "the repository is in live mode, and this release publishes nothing. Nothing was sent"
+	saidLive       = "the repository is in live mode, and this server has nothing that publishes. Nothing was sent"
 	saidUnreadable = "the configuration could not be read, so nothing was submitted. The owner runs: hardline doctor"
 	saidTerms      = "the configuration is not the one that this review was opened under, so nothing was submitted. The owner starts the MCP server again, and a fresh review has to be opened there"
 	saidPin        = "the pull request moved since it was captured, so nothing was submitted. Open a fresh review"
@@ -195,6 +195,30 @@ func TestAPreviewSaysWhatWouldBePublished(t *testing.T) {
 	want["submitted"] = true
 	if after := s.succeeds("show_draft", map[string]any{"review_id": id}); !equalJSON(after.value, want) {
 		t.Errorf("after the submission show_draft says %s", after.text)
+	}
+}
+
+// An approval needs a discussion that Bitbucket still gives whole, on one
+// page of a hundred comments, with those of the draft in it.
+func TestAnApprovalOnALongDiscussion(t *testing.T) {
+	st := newStand(t)
+	s := start(t, st, configuredAs(t, both))
+	for there, permitted := range map[int]bool{98: true, 99: false} {
+		var notes []string
+		for i := range there {
+			notes = append(notes, note(i+1, "x", ""))
+		}
+		st.set(func(s *stand) { s.comments = page(notes...) })
+		id := s.readWhole()
+		s.succeeds("set_draft", draft(id, "approve", "s", "one"))
+		shown := s.succeeds("show_draft", map[string]any{"review_id": id})
+		want := map[string]any{"permitted": true, "refusals": []string{}}
+		if !permitted {
+			want = map[string]any{"permitted": false, "refusals": []string{"discussion_too_long"}}
+		}
+		if _, plan := shown.value["plan_id"]; plan != permitted || !equalJSON(at(t, shown.value, "policy"), want) {
+			t.Errorf("%d comments and two more: %s", there, shown.text)
+		}
 	}
 }
 

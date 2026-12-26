@@ -478,8 +478,9 @@ func fromID(t *testing.T, id string) string {
 }
 
 // The executable keeps the submissions of the user below their own
-// configuration directory, and publishes nothing: no option of the server
-// has something that would.
+// configuration directory. Its server is started with that journal, with
+// what publishes, and with the longest discussion that Bitbucket gives
+// whole.
 func TestTheExecutableAndItsJournal(t *testing.T) {
 	home := t.TempDir()
 	run := func(args ...string) (string, error) {
@@ -509,7 +510,7 @@ func TestTheExecutableAndItsJournal(t *testing.T) {
 		}
 	}
 	p := &program{network: offline, keychain: noKeychain, journal: noJournal}
-	if o := p.serving(nil); o.Publish != nil || o.Journal == nil {
+	if o := p.serving(nil); o.Publish == nil || o.Journal == nil || o.MaxDiscussion != 100 {
 		t.Errorf("the server is started with %+v", o)
 	}
 }

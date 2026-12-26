@@ -403,7 +403,7 @@ func TestAChangeThatMovesDuringAPublication(t *testing.T) {
 			w.discussion.Threads, w.discussion.Gaps = w.discussion.Threads[:4], []forge.DiscussionGap{forge.MoreComments}
 		}, journal.StopUnreadable, nil, []journal.Subject{journal.Comments, journal.Discussion}, journal.Observed{}, true},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(name, inABubble(func(t *testing.T) {
 			for _, sent := range []int{1, 3} {
 				if tc.approval && sent == 1 {
 					continue
@@ -434,7 +434,7 @@ func TestAChangeThatMovesDuringAPublication(t *testing.T) {
 				}
 				p.another(t, name, everything)
 			}
-		})
+		}))
 	}
 }
 

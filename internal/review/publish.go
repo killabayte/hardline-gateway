@@ -42,11 +42,11 @@ const sendLimit = 30 * time.Second
 // A caller that gives up stops what was not sent. A step that was sent is
 // waited for, and its outcome is recorded.
 func (r *Review) publish(ctx context.Context, change *journal.Change, header journal.Header, from Source, to Publisher) (journal.Submission, error) {
-	var own []published
+	var own confirmed
 	var seen sight
 	stop := journal.StopCompleted
 	for i, step := range header.Plan.Steps {
-		now, err := r.recheck(ctx, from, step, own)
+		now, err := r.recheck(ctx, from, step, &own)
 		if err == nil {
 			err = gaveUp(ctx)
 		}
@@ -84,11 +84,11 @@ func (r *Review) publish(ctx context.Context, change *journal.Change, header jou
 			break
 		}
 		if known.RemoteID != "" {
-			own = append(own, published{id: known.RemoteID, body: step.Body})
+			own.comments = append(own.comments, published{id: known.RemoteID, body: step.Body})
 		}
 	}
 
-	verification := r.verify(ctx, from, change.Submission(), own, seen)
+	verification := r.verify(ctx, from, change.Submission(), &own, seen)
 	if change.End(stop, verification) != nil {
 		// The steps are recorded, and only the end is not.
 		done := change.Submission()
@@ -213,7 +213,7 @@ func (r *Review) look(ctx context.Context, from Source, verdicts ...forge.Verdic
 // approval that the discussion is the captured one, apart from the comments
 // that this submission has published, and always, as the last thing, that
 // the change is as it was captured.
-func (r *Review) recheck(ctx context.Context, from Source, step forge.Step, own []published) (sight, error) {
+func (r *Review) recheck(ctx context.Context, from Source, step forge.Step, own *confirmed) (sight, error) {
 	if step.Kind == forge.StepApprove {
 		if seen, err := r.undisturbed(ctx, from, own); err != nil {
 			return seen, err
@@ -225,6 +225,110 @@ func (r *Review) recheck(ctx context.Context, from Source, step forge.Step, own 
 // published is one comment that a submission was confirmed to have made,
 // with the text that it was given.
 type published struct{ id, body string }
+
+// confirmed is what a submission was confirmed to have published so far.
+type confirmed struct {
+	comments []published
+	// waited: the forge was given the time that it has to show them.
+	waited bool
+}
+
+// How a discussion is asked for that lacks a comment of this submission.
+// A forge may show a comment a moment after it has confirmed it.
+const (
+	// looks is how often it is asked for at most, the first time included,
+	// and lookPause the time between two of these.
+	looks     = 3
+	lookPause = time.Second
+	// lookLimit is the time from the beginning of the first to the end of
+	// the last.
+	lookLimit = 3 * time.Second
+)
+
+// talkNow asks for the discussion as it is now.
+//
+// Once in a submission, when it has published comments, it is asked for
+// within the limits above, the first time included. Where it is whole, says
+// what the captured one did, and lacks nothing but comments of this
+// submission that it has not shown yet, it is asked for again. Nothing else
+// is asked for twice: not a discussion that says something else, that has a
+// gap or that could not be read, and not one that has lost a comment again.
+// What is returned is the last one that came in time, and an error where
+// none did. open is that of saysTheSame.
+func (r *Review) talkNow(ctx context.Context, from Source, own *confirmed, open string) (forge.ThreadSet, error) {
+	if err := gaveUp(ctx); err != nil {
+		return forge.ThreadSet{}, err
+	}
+	if own.waited || len(own.comments) == 0 {
+		return from.Threads(ctx, r.on())
+	}
+	own.waited = true
+	under, end := context.WithTimeout(ctx, lookLimit)
+	defer end()
+	now, late, err := r.talkInTime(ctx, under, from)
+	if late {
+		err = &forge.Refusal{Reason: forge.Unavailable, Cause: context.DeadlineExceeded}
+	}
+	if err != nil {
+		return forge.ThreadSet{}, err
+	}
+	shown := make([]bool, len(own.comments))
+	for again := 1; again < looks && r.lacksItsOwn(now, own.comments, shown, open); again++ {
+		select {
+		case <-time.After(lookPause):
+		case <-under.Done():
+		}
+		next, late, err := r.talkInTime(ctx, under, from)
+		if err != nil {
+			return forge.ThreadSet{}, err
+		}
+		if late {
+			break
+		}
+		now = next
+	}
+	return now, nil
+}
+
+// talkInTime asks for the discussion while under lasts, which ends with ctx
+// or before it. late: there is no answer that came in time, though ctx still
+// lasts.
+func (r *Review) talkInTime(ctx, under context.Context, from Source) (now forge.ThreadSet, late bool, err error) {
+	if !over(under) {
+		now, err = from.Threads(under, r.on())
+	}
+	if gone := gaveUp(ctx); gone != nil {
+		return forge.ThreadSet{}, false, gone
+	}
+	if over(under) {
+		return forge.ThreadSet{}, true, nil
+	}
+	return now, false, err
+}
+
+// over reports whether the time of a context has passed. The context itself
+// may say so a moment later than the clock does.
+func over(ctx context.Context) bool {
+	by, limited := ctx.Deadline()
+	return ctx.Err() != nil || limited && !time.Now().Before(by)
+}
+
+// lacksItsOwn reports whether the discussion is whole and says what the
+// captured one did, and all that is wrong with it is that it does not have
+// every comment of this submission yet. shown has which of them were there
+// before, and is brought up to date.
+func (r *Review) lacksItsOwn(now forge.ThreadSet, own []published, shown []bool, open string) bool {
+	lacks := false
+	for i, comment := range own {
+		there, same := comment.lookFor(now, r.Actor)
+		if there && !same || !there && shown[i] {
+			return false
+		}
+		shown[i] = there
+		lacks = lacks || !there
+	}
+	return lacks && now.Complete() && r.saysTheSame(now, own, open)
+}
 
 // lookFor says how the discussion has a comment that was published: there
 // once, as it was published, by the account and on the change as a whole;
@@ -248,21 +352,18 @@ func (p published) lookFor(set forge.ThreadSet, actor string) (there, same bool)
 // else than the captured one did, apart from the comments of this
 // submission. Those have to be there as they were published. They alone are
 // left out: an answer to one of them is something new.
-func (r *Review) undisturbed(ctx context.Context, from Source, own []published) (sight, error) {
-	if err := gaveUp(ctx); err != nil {
-		return sight{}, err
-	}
-	now, err := from.Threads(ctx, r.on())
+func (r *Review) undisturbed(ctx context.Context, from Source, own *confirmed) (sight, error) {
+	now, err := r.talkNow(ctx, from, own, "")
 	if err != nil {
 		return told(err), err
 	}
 	var seen sight
-	for _, comment := range own {
+	for _, comment := range own.comments {
 		if there, same := comment.lookFor(now, r.Actor); there && !same || !there && now.Complete() {
 			seen.differs = []journal.Subject{journal.Comments}
 		}
 	}
-	if now.Complete() && !r.saysTheSame(now, own, "") {
+	if now.Complete() && !r.saysTheSame(now, own.comments, "") {
 		seen.differs = append(seen.differs, journal.Discussion)
 	}
 	switch {
@@ -317,7 +418,7 @@ func (r *Review) saysTheSame(now forge.ThreadSet, own []published, open string) 
 // is sent for what it finds. earlier is what made the submission stop.
 //
 // For a caller that gave up nothing more is asked.
-func (r *Review) verify(ctx context.Context, from Source, s journal.Submission, own []published, earlier sight) journal.Verification {
+func (r *Review) verify(ctx context.Context, from Source, s journal.Submission, own *confirmed, earlier sight) journal.Verification {
 	differs, missing := earlier.differs, []journal.Subject{}
 	// The text of a comment that may be there. An approval has none.
 	open := ""
@@ -344,13 +445,9 @@ func (r *Review) verify(ctx context.Context, from Source, s journal.Submission, 
 	if !compared {
 		missing = append(missing, journal.Comparison)
 	}
-	if approves := s.Plan.Approves(); approves || len(own) > 0 {
-		var now forge.ThreadSet
-		err := gaveUp(ctx)
-		if err == nil {
-			now, err = from.Threads(ctx, r.on())
-		}
-		for _, comment := range own {
+	if approves := s.Plan.Approves(); approves || len(own.comments) > 0 {
+		now, err := r.talkNow(ctx, from, own, open)
+		for _, comment := range own.comments {
 			there, same := comment.lookFor(now, r.Actor)
 			switch {
 			case err != nil || !there && !now.Complete():
@@ -363,7 +460,7 @@ func (r *Review) verify(ctx context.Context, from Source, s journal.Submission, 
 		case !approves:
 		case err != nil || !now.Complete():
 			missing = append(missing, journal.Discussion)
-		case !r.saysTheSame(now, own, open):
+		case !r.saysTheSame(now, own.comments, open):
 			differs = append(differs, journal.Discussion)
 		}
 	}

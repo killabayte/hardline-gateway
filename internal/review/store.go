@@ -23,6 +23,10 @@ type Limits struct {
 	Files int
 	// Talk is how many pages the discussion of one review takes.
 	Talk int
+	// Comments is how many comments a discussion has at most that the
+	// provider gives whole. A review of a longer one is opened, in part. No
+	// approval is submitted with comments that would make it longer.
+	Comments int
 	// PatchPage is how much patch text one page has, and ThreadPage how
 	// much text the comments of one page have together.
 	PatchPage  int
@@ -308,6 +312,10 @@ func (b *builder) short(text string, limit int) (kept string, cut bool) {
 // after the other, cut into pages of whole comments.
 func (b *builder) discuss(ctx context.Context, r *Review, set forge.ThreadSet) error {
 	r.gaps = append([]forge.DiscussionGap(nil), set.Gaps...)
+	r.room = b.limits.Comments
+	for _, thread := range set.Threads {
+		r.room -= len(thread.Comments)
+	}
 	var comments []Comment
 	for _, thread := range set.Threads {
 		// The handles first: a comment may answer one that comes after it.

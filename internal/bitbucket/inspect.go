@@ -179,6 +179,7 @@ func (a *account) known() (of forge.Account, ok bool) {
 // participant is one account that has to do with a pull request, with what
 // it has said of it.
 type participant struct {
+	Type     *string  `json:"type"`
 	User     *account `json:"user"`
 	Approved *bool    `json:"approved"`
 	// State is a text or null, and it has to be there: null says that the

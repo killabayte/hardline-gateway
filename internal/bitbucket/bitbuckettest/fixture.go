@@ -5,6 +5,7 @@
 package bitbuckettest
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -12,6 +13,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -31,6 +33,7 @@ type Request struct {
 	URI           string // the request target as it was sent
 	Authorization string
 	Header        http.Header
+	Body          string
 }
 
 // Fixture is a running stand-in.
@@ -49,7 +52,10 @@ func Start(t testing.TB, name string, handler http.Handler) *Fixture {
 	authority, pool := newAuthority(t)
 	f := &Fixture{}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen := Request{Method: r.Method, Host: r.Host, URI: r.RequestURI, Authorization: r.Header.Get("Authorization"), Header: r.Header.Clone()}
+		// The handler gets the body as it came.
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		seen := Request{Body: string(body), Method: r.Method, Host: r.Host, URI: r.RequestURI, Authorization: r.Header.Get("Authorization"), Header: r.Header.Clone()}
 		if r.TLS != nil {
 			seen.ServerName = r.TLS.ServerName
 		}

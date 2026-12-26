@@ -150,20 +150,26 @@ const (
 	WithdrawalRequired  Objection = "withdrawal_required"
 	SummaryRequired     Objection = "summary_required"
 	IncompleteCoverage  Objection = "incomplete_coverage"
+	DiscussionTooLong   Objection = "discussion_too_long"
 )
 
 // Objections returns every objection that there is, in the order in which a
 // preview has them.
 func Objections() []Objection {
-	return []Objection{NothingToSubmit, AuthorNotKnown, OwnChange, CommentNotPermitted, ApproveNotPermitted, AlreadyApproved, WithdrawalRequired, SummaryRequired, IncompleteCoverage}
+	return []Objection{NothingToSubmit, AuthorNotKnown, OwnChange, CommentNotPermitted, ApproveNotPermitted, AlreadyApproved, WithdrawalRequired, SummaryRequired, IncompleteCoverage, DiscussionTooLong}
 }
 
 // objections evaluates the policy: what stands against submitting the draft
 // under the terms, given who wrote the change, what the account has said of
-// it and what was read of it. It is the one place where that is decided,
-// for a preview and for a submission alike.
-func objections(terms Terms, draft forge.Draft, by Authorship, verdict forge.Verdict, coverage Coverage) []Objection {
-	comments := len(draft.Comments) > 0 || draft.Summary != ""
+// it, what was read of it, and how many comments may be added to its
+// discussion before the provider gives that no longer whole. It is the one
+// place where that is decided, for a preview and for a submission alike.
+func objections(terms Terms, draft forge.Draft, by Authorship, verdict forge.Verdict, coverage Coverage, room int) []Objection {
+	planned := len(draft.Comments)
+	if draft.Summary != "" {
+		planned++
+	}
+	comments := planned > 0
 	approve := draft.Decision == forge.Approve
 	if !comments && !approve {
 		return []Objection{NothingToSubmit}
@@ -178,6 +184,9 @@ func objections(terms Terms, draft forge.Draft, by Authorship, verdict forge.Ver
 		WithdrawalRequired: approve && verdict != forge.VerdictApproved && verdict != forge.VerdictNone,
 		SummaryRequired:    approve && draft.Summary == "",
 		IncompleteCoverage: approve && !coverage.Complete,
+		// The approval would have to stand on a discussion that nobody can
+		// check any more once the comments of the draft are in it.
+		DiscussionTooLong: approve && planned > room,
 	}
 	var out []Objection
 	for _, objection := range Objections() {
@@ -285,7 +294,7 @@ func (r *Review) Preview(plan Planner) (preview Preview, install func(), err err
 		return Preview{}, nil, ErrPlan
 	}
 	preview = Preview{Steps: want, Coverage: r.Coverage()}
-	preview.Objections = objections(r.terms, r.draft, r.Authorship(), r.Verdict, preview.Coverage)
+	preview.Objections = objections(r.terms, r.draft, r.Authorship(), r.Verdict, preview.Coverage, r.room)
 	if len(preview.Objections) > 0 {
 		return preview, func() { r.current = nil }, nil
 	}

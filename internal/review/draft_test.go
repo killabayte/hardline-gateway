@@ -3,6 +3,7 @@ package review_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -293,9 +294,80 @@ func TestPolicy(t *testing.T) {
 			t.Errorf("%s: the preview has %d steps, want %d", name, len(shown.Steps), len(want))
 		}
 	}
+	// Of two pairs one can stand at most, and one stands alone, whatever
+	// comes together. The room for a preview is counted by this.
+	for _, by := range []string{"", viewer, somebody} {
+		for _, said := range []forge.Verdict{forge.VerdictNone, forge.VerdictApproved, forge.VerdictChangesRequested} {
+			for _, names := range [][]string{nil, {"comment"}, {"approve"}, {"approve", "comment"}} {
+				for _, draft := range []forge.Draft{nothing, comment, approve, draftOf(forge.Approve, ""), draftOf(forge.Approve, "", "c")} {
+					r := fresh(t, func(c *review.Captured) { c.Terms.Grants, c.Verdict, c.Meta.Author.ID = names, said, by })
+					replace(t, r, draft)
+					has := func(o review.Objection) bool { return slices.Contains(preview(t, r).Objections, o) }
+					if has(review.AuthorNotKnown) && has(review.OwnChange) || has(review.AlreadyApproved) && has(review.WithdrawalRequired) || has(review.NothingToSubmit) && len(preview(t, r).Objections) > 1 {
+						t.Errorf("by %q, after %q, with %v: %v", by, said, names, preview(t, r).Objections)
+					}
+				}
+			}
+		}
+	}
 	// A new review has the empty draft.
 	if shown := preview(t, fresh(t, nil)); !slices.Equal(shown.Objections, []review.Objection{review.NothingToSubmit}) || len(shown.Steps) != 0 || shown.PlanID != "" {
 		t.Errorf("a new review shows %+v", shown)
+	}
+}
+
+// An approval needs a discussion that the provider still gives whole with
+// the comments of the draft in it. Every comment counts, also an answer and
+// one that was deleted, and so does the summary. A comment is not held to it.
+func TestADiscussionThatWouldBeTooLong(t *testing.T) {
+	const most = 100
+	limits := roomy()
+	limits.Talk, limits.Comments = 200, most
+	of := func(comments int, gaps ...forge.DiscussionGap) *review.Review {
+		c := captured()
+		c.Discussion = forge.ThreadSet{Gaps: gaps}
+		for i := 0; i < comments; i += 2 {
+			thread := forge.Thread{Resolution: forge.ThreadResolved, Comments: []forge.Comment{{ID: fmt.Sprint(i + 1), Body: "x"}}}
+			if i+1 < comments {
+				thread.Comments = append(thread.Comments, forge.Comment{ID: fmt.Sprint(i + 2), Parent: fmt.Sprint(i + 1), Deleted: true})
+			}
+			c.Discussion.Threads = append(c.Discussion.Threads, thread)
+		}
+		r := one(t, limits, c)
+		readAll(t, r)
+		return r
+	}
+	for _, tc := range []struct {
+		there int
+		draft forge.Draft
+		want  []review.Objection
+	}{
+		{99, draftOf(forge.Approve, "s"), nil},
+		{100, draftOf(forge.Approve, "s"), []review.Objection{review.DiscussionTooLong}},
+		{97, draftOf(forge.Approve, "s", "one", "two"), nil},
+		{98, draftOf(forge.Approve, "s", "one", "two"), []review.Objection{review.DiscussionTooLong}},
+		{100, draftOf(forge.Approve, ""), []review.Objection{review.SummaryRequired}},
+		{100, draftOf(forge.Approve, "", "one"), []review.Objection{review.SummaryRequired, review.DiscussionTooLong}},
+		{100, draftOf(forge.Keep, "s", "one"), nil},
+		{0, draftOf(forge.Approve, "s"), nil},
+	} {
+		r := of(tc.there)
+		replace(t, r, tc.draft)
+		if shown := preview(t, r); !slices.Equal(shown.Objections, tc.want) || (shown.PlanID == "") != (tc.want != nil) {
+			t.Errorf("%d comments and %+v: %v", tc.there, tc.draft, shown.Objections)
+		}
+	}
+	r := of(100, forge.MoreComments)
+	replace(t, r, draftOf(forge.Approve, "s"))
+	if shown := preview(t, r); !slices.Equal(shown.Objections, []review.Objection{review.IncompleteCoverage, review.DiscussionTooLong}) {
+		t.Errorf("a discussion that goes on: %v", shown.Objections)
+	}
+	// Whoever does not say how long it may be has none that is short enough.
+	limits.Comments = 0
+	r = of(0)
+	replace(t, r, draftOf(forge.Approve, "s"))
+	if shown := preview(t, r); !slices.Equal(shown.Objections, []review.Objection{review.DiscussionTooLong}) {
+		t.Errorf("without a limit: %v", shown.Objections)
 	}
 }
 

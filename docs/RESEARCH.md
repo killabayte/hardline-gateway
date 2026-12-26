@@ -29,7 +29,7 @@ Hardline reuses the official MCP SDK and ordinary HTTP. It forks none of these s
 | Declining a pull request cannot be undone. A new pull request has to be opened for the same branch. | [Decline a pull request](https://support.atlassian.com/bitbucket-cloud/docs/decline-a-pull-request/) | Decline is treated as irreversible. The API reference lists no reopen operation; any undocumented API behaviour is **unverified** and not relied on. |
 | Commit hashes in pull request payloads may be abbreviated (12 characters in Atlassian's examples). Other people's published payloads show 12 characters on both sides of real pull requests, also in the links of the payload. | [Pull request reference](https://developer.atlassian.com/cloud/bitbucket/rest/api-group-pullrequests/) | Resolve to a full identity or refuse capture. A full identity cannot be read off the pull request. |
 
-Still open: the exact redirect targets of `diff` and `diffstat`, how soon an approval is visible on read-back, what the API answers for an approval of one's own or an already approved pull request, the rate-limit responses, and whether a workspace-limited token can call `GET /user`. Each stays unverified until documentation, a sanitized recording or TC-01 establishes it. No exploratory write, such as approving one's own pull request or approving twice, is made to settle a research question.
+Still open: the exact redirect targets of `diff` and `diffstat`, how soon a comment and an approval are visible on read-back, what the API answers for an approval of one's own or an already approved pull request, the rate-limit responses, and whether a workspace-limited token can call `GET /user`. Each stays unverified until documentation, a sanitized recording or TC-01 establishes it. No exploratory write, such as approving one's own pull request or approving twice, is made to settle a research question.
 
 ### What capture assumes
 
@@ -79,6 +79,23 @@ The verdict that the bound account has given on a pull request is read from the 
 | Every entry has `user.uuid`, `approved` and `state`, with null for no verdict. | The capture is refused as malformed. |
 | `state` and `approved` agree. | The capture is refused as malformed. |
 | The list is complete: every account that has given a verdict is in it. | **Not noticed.** An earlier verdict of the owner that the list leaves out reads as none. |
+
+### What publishing assumes
+
+The two writes are sent and their answers are read in the form of the same [API description](https://api.bitbucket.org/swagger.json), read on 26 December 2026. It documents `201`, `403` and `404` for a new comment, and `200`, `401` and `404` for an approval. The tests run against a local stand-in that answers in this form. Nothing was written at the live provider, so all of the following is **unverified** until TC-01.
+
+| Assumption | If it does not hold |
+| --- | --- |
+| Both requests take the repository by its UUID, as the reads do. | They are answered with a refusal or a redirect. Nothing is published, and the outcome is `rejected` or `unknown`. |
+| `POST comments` takes `{"content":{"raw":TEXT}}` and answers `201` with the new comment: its `id`, its `user.uuid` and its `content.raw`. | The comment may be there, and its outcome is `unknown`. Nothing more is sent, and the owner reconciles. |
+| `content.raw` in the answer and in the list is the text that was sent, to the byte, also its line feeds and the space at its ends. | The same: a text that comes back changed is not taken for the one that was previewed, and there is no approval after it. |
+| `403` and `404` for a comment, and `401` and `404` for an approval, say that nothing was published. | **Not noticed.** The step is recorded as `rejected`, and the owner may publish it once more. |
+| A comment is in the list at the latest when that is read for the third time, about two seconds after the first. All readings together end within three seconds. | The approval is not sent, also where the comment would have been there a moment later. The result is `partial`, with the summary published. |
+| `POST approve` answers `200` with the participant: `user.uuid`, `approved` and `state`. | The approval may be there, and its outcome is `unknown`. |
+| The pull request shows the approval among its `participants` as soon as it was answered. | The outcome stays `confirmed`, and the verification says `changed`, with `verdict`. |
+| What is documented for no write: another status, such as `400`, `409`, `429` or a `5xx`, and a `403` to an approval, for example for a token without the write scope. | Nothing is assumed of these. The outcome is `unknown`, also where the forge did nothing, and the owner reconciles. |
+
+Approving does not name a revision, as said above. A push between the last look and the approval is noticed only afterwards.
 
 ## Other providers
 

@@ -47,7 +47,7 @@ const (
 	textDraftWide       = "the preview of this draft would be larger than one answer of this release may be. The draft was not changed. Write shorter texts"
 	textSubmitted       = "this review was submitted. It takes no other draft and no other plan. Open a fresh review"
 	textNotCurrent      = "this is not the plan of the current preview of the review. Call show_draft and submit the plan_id that it returns"
-	textLive            = "the repository is in live mode, and this release publishes nothing. Nothing was sent"
+	textLive            = "the repository is in live mode, and this server has nothing that publishes. Nothing was sent"
 	textConfiguration   = "the configuration could not be read, so nothing was submitted. The owner runs: hardline doctor"
 	textTerms           = "the configuration is not the one that this review was opened under, so nothing was submitted. The owner starts the MCP server again, and a fresh review has to be opened there"
 	textPinMoved        = "the pull request moved since it was captured, so nothing was submitted. Open a fresh review"

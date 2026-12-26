@@ -21,6 +21,15 @@ func Permitted(req *http.Request) bool { return permitted(req, nil) }
 
 func PermittedFor(req *http.Request, repo forge.Repo) bool { return permitted(req, &repo) }
 
+// PermittedWrite exposes the last check before a request leaves that
+// changes something, and WriteTransport what such a request goes through.
+func PermittedWrite(req *http.Request, repo forge.Repo) bool {
+	_, ok := permittedWrite(req, repo)
+	return ok
+}
+
+func WriteTransport(p *Publisher) http.RoundTripper { return p.transport }
+
 // Transport returns what the client sends its requests through.
 func Transport(c *Client) http.RoundTripper { return c.transport }
 
