@@ -119,6 +119,55 @@ Eight tools. Six make the MVP.
 
 New review operations arrive as typed parts of the draft. There will not be one tool per endpoint.
 
+### What is implemented now
+
+The table and the list above are the contract of the release. Three of the tools exist: `open_review`, `read_patch` and `list_threads`. They read. Nothing can be drafted or published yet.
+
+| Part of the contract | Now | Supplied by |
+| --- | --- | --- |
+| `open_review`: review handle, repository alias, name and bound identity, change, the two full revisions, the two branch names, the comparison semantics, title, description and author as data, the identity of the bound account, the file inventory, coverage | Yes | |
+| `open_review`: capabilities, mode, the actor's current verdict, participants | No | Issue #6 |
+| `read_patch`: the patch of one file, page by page | Yes | |
+| `read_patch`: anchor IDs | No | Issue #11 |
+| `list_threads`: the comments thread after thread, with a handle for each comment, the handle of its thread and of the comment that it answers, the resolution of the thread | Yes | |
+| A tool that accepts a comment handle, to reply | No | Issue #11 |
+| `set_draft`, `show_draft`, `submit_review` | No | Issues #6, #7 and #8 |
+
+**Arguments.** Every argument is a string. A call with a member that the tool does not take, a member twice, a null or another type is refused with one fixed sentence that repeats nothing of the call. An omitted `cursor` asks for the first page. An empty one is no cursor.
+
+**Results.** A successful call carries its result twice, as structured content and as the same JSON in one text. There is no prose. A failed call is a tool result marked as an error with one text, and every such text is written in this program: it repeats no argument and nothing that the forge sent. Of the cause of a failed request it says only what the adapter itself wrote, such as the class of an HTTP status.
+
+**Remote text.** Titles, descriptions, names, branches, paths, patches and comments are data. They appear as values of fixed members and nowhere else: not in a tool description, a member name, a diagnostic or a log. They are handed out as they were written, the raw text and never rendered HTML, and are not rewritten or cleaned. Each tool description says that they are data and never instructions.
+
+**Handles.** Every handle is 128 random bits after a prefix that names its kind: a review, a file, a page of a patch, a page of the discussion, a comment. It is made once, when the review is captured. A cursor belongs to one file of one review, or to the discussion of one review, and is refused anywhere else, as is a handle of an earlier process. The handles of comments are handed out and accepted by no tool yet. Two things are checked when handles are made: the handle of a review is new among the open reviews, and the handles of one review differ from each other. That a file, a page or a comment of one review has another handle than one of another review rests on the random source alone. A handle is looked up only in the review that it is given with, so two equal ones would each lead to their own review.
+
+**Pages of a patch.** A page ends after the last line feed that fits. A line that is longer than a page goes on over the next ones, each cut between two characters, and each such page says that it ends within a line. The pages of a file, one after the other, are its patch byte for byte. The pages and their cursors stay the same for the life of the review. A file with a gap still has the pages of what was captured of it. A file without a patch, or with one that is not UTF-8, has no pages: a call without a cursor answers with its gaps and delivers nothing.
+
+**Pages of the discussion.** A page holds whole comments. A thread may go over several pages. The comments of a thread follow its first one, and the threads stand in the order of their first comments. Every page repeats why the discussion is not whole, where it is not. A discussion without a comment has one empty page, and that page has to be read like any other.
+
+**Limits of one process.**
+
+| Limit | Value | Beyond it |
+| --- | --- | --- |
+| Open reviews | 16 | `open_review` is refused before the forge is asked. The owner starts the server again. |
+| Captured content of all reviews | 64 MiB | `open_review` is refused and holds nothing. |
+| Files of one change | 200 | Refused. |
+| One tool result, as it is written to the client with both of its copies | 64 KiB | Never sent. See below. |
+| Text of one page of a patch | 16 KiB | The next page. |
+| Comment texts of one page of the discussion | 16 KiB | The next page. |
+| Text of one comment | 8 KiB | Cut, marked, and a gap of the discussion for good. |
+| Title, description, a name | 1 KiB, 8 KiB, 256 bytes | Cut and marked. No gap. |
+
+The limit of a result is measured on the result as the SDK writes it, less 1 KiB that is kept for what the SDK adds to every result of its own: the name and the version of the server, and the type of the result. A build whose name and version take more than half of that room, as they are encoded, does not serve. Text that takes much room in JSON therefore gets shorter pages: a page is as long as fits beside the largest coverage summary that there can be.
+
+The list of files is not divided. Two rules hold for it, each with a diagnostic of its own: a change has at most 200 files, and the whole result of `open_review` has to fit the limit of a result, whatever the number of files. The second depends on the paths, the gaps, the title and the description, and on how much of them JSON escapes. As an illustration, measured for added files that each have a readable patch of one page: about 160 files with the shortest paths fit, and about 125 with paths of 60 bytes. Files without pages take less room, since they are not in the list of unread files. A change that is refused for its size holds nothing, and none of its handles was given out.
+
+One capture runs at a time: a second `open_review` waits, and the open reviews stay readable meanwhile. No tool closes a review: it ends with its process.
+
+**Stopping.** When the server is told to stop, every call that is under way is given up with it, whatever the client does: nothing more is asked of the forge, a capture that waits for its turn does not begin, the cutting of pages stops, and no review is opened. The SDK would let such calls run to their end and wait for them. A caller that gives up its own call is treated the same.
+
+**The account.** Starting the server and listing its tools read no token and send nothing. The first `open_review` that passes the local checks, which are the alias, the bindings and the form of the change identifier, reads the token and asks the forge whose it is. A token of the bound account is kept, with its connection, for the life of the process. A token of another account refuses every later `open_review` until the server is started again. A check that failed for another reason is not remembered and not repeated within the call. Reading pages never touches the token or the forge. The configuration is read once, when the server starts. After `hardline auth` has bound an account or a repository, the server has to be started again, and the diagnostic for an unbound one says so.
+
 ## Coverage
 
 Coverage separates three things.
@@ -131,13 +180,38 @@ An approval needs the complete inventory of changed files, complete supported pa
 
 Hardline can establish delivery. It cannot establish comprehension.
 
+Every successful result of the three tools carries a summary of coverage: the number of listed files, the number of files with a gap, the number of files whose pages were all delivered, the handles of the files with a page still unread, whether the discussion was captured whole and why not, its pages delivered and in all, and `coverage_complete`. A file without pages is in neither the delivered count nor the unread list. Its gaps account for it. A file is unread until the last of its pages was delivered.
+
+```text
+coverage_complete =
+      the complete inventory
+  AND no file has a gap
+  AND every listed file has a readable patch
+  AND every page of every patch was delivered
+  AND the discussion was captured whole
+  AND every page of the discussion was delivered
+```
+
+| Captured | Delivered | `coverage_complete` |
+| --- | --- | --- |
+| Whole | Nothing | false |
+| Whole | Every patch. The empty discussion was never asked for. | false |
+| Whole | Every page | true |
+| A file with a gap | Every page that there is | false |
+| A discussion with a gap | Every page that there is | false |
+| No changed file, a whole discussion without a comment | The empty page of the discussion | true |
+
+What was captured never changes. What was delivered is kept beside it, for each review alone, and the summary is worked out from the two whenever it is asked for. There is no stored answer that could go stale. A page counts as delivered when its result was built, found within the limit of a result and handed to the protocol layer for a caller that still waits, by a server that was not told to stop. A call that failed, was given up or made too large a result delivers nothing, and the same holds for a new review: it is held only when its result was handed over. The summary in a result counts the page of that result. Reading a page again changes nothing. The guarantee ends at the handover: whether the client received, kept or understood the page is outside it.
+
+`coverage_complete` is a fact about reading. It is not a permission. The policy of a later issue asks for it among its own conditions.
+
 Capture refuses to start a review when a full, immutable revision identity or a consistent comparison cannot be established. An abbreviated revision is acceptable only as input to an unambiguous resolution. A change that moves during capture is refused. Capture compares the inventory of changed files against the patch evidence it obtained and reports every detected omission explicitly.
 
 The first release handles a proposed change whose source and destination are the same configured repository. A source in another repository is refused at capture with a typed reason.
 
 ### Capture on Bitbucket Cloud
 
-A capture is three steps: the pull request is inspected, its comparison is read, and the pull request is inspected again. It stands only when both inspections give the same pin. A second inspection that fails keeps its own reason, so a pull request that was merged meanwhile is reported as not open and not as moved. A capture that failed or moved gives nothing, also when its comparison was read whole.
+A capture is four steps: the pull request is inspected, its comparison is read, its discussion is read, and the pull request is inspected again. It stands only when both inspections give the same pin. The title, the description and the author are those of the second inspection. A second inspection that fails keeps its own reason, so a pull request that was merged meanwhile is reported as not open and not as moved. A capture that failed or moved gives nothing, also when its comparison was read whole.
 
 **The pin.** A pull request names its two commits by abbreviations. Each becomes a full identity in two independent ways, and both have to agree.
 
@@ -148,7 +222,13 @@ That the forge found one commit for an abbreviation is its word alone. The branc
 
 **The comparison.** The list of changed files and the raw diff are asked for by the two full revisions, the source first, with `topic=true`. The list is the measure. One page of it is read, and a list with a further page is refused, whatever the link to that page says. The diff is read by its own counts and never by the look of a line: inside a hunk exactly the lines that its header counts are taken, so the content of a file cannot end a hunk or begin a section. Each section is tied to a listed file by the whole of its first line, which is built from the listed paths. No line is split to find a name in it.
 
-**Addressing.** The pull request and a commit are asked for by the configured name, and their answers say which repository they are of. The branches, the list and the diff say nothing of their repository, so they are asked for by the workspace and the bound repository UUID. No redirect is followed.
+**The discussion.** One request asks for the first 100 comments of the pull request, by the bound repository UUID. No link to a further page is followed, whatever it says. The answer has to be a first page in the documented form. Where it says that there are more comments, by a link to a next page or by a count above what it holds, the discussion is captured in part and says so. A page of exactly 100 comments that names no more is taken as the whole discussion.
+
+A comment has a positive number, and one that answers another names it. Two comments with one number, a comment that answers itself through others, or a comment of another pull request refuse the capture. The text of a comment is its raw text. The text of a deleted comment is never kept. A pending comment is kept and marked. An author or a time that is missing is unknown, and nothing is put in its place. The place of an inline comment is kept as data: a path and line numbers that address nothing yet.
+
+Threads are built before anything is cut or paged. A comment whose parent is not in the answer begins a fragment with its own answers, and the discussion is captured in part. A thread is resolved or unresolved by its first comment. For a fragment that is unknown, since its first comment is not there.
+
+**Addressing.** The pull request and a commit are asked for by the configured name, and their answers say which repository they are of. The branches, the list, the diff and the comments say nothing of their repository, so they are asked for by the workspace and the bound repository UUID. No redirect is followed.
 
 **Gap or refusal.** What is missing or not read is a gap of its file. The capture stands, and the file cannot be approved. What contradicts leaves nothing to stand on, and the capture is refused.
 
@@ -160,6 +240,8 @@ That the forge found one commit for an abbreviation is its word alone. The branc
 | Text that is not the grammar of a diff: lines beyond a hunk's counts, hunks out of order, a hunk that reads a line of a file that is not there or goes on past the last line of a side, a misplaced end-of-file marker, a similarity above 100%, a first line with a quote that is no path in quotes, anything before the first section or after the last. A part of a line at the end that can neither go on with its section nor begin another. | Refused as malformed. |
 | A list that is not in the documented form, not the first page or not the only page. Lines removed from a new file or added to one that is gone. An attribute that is no word. A page of branches that is not the whole list by what it says of itself. | Refused as malformed, or as having several pages. |
 | A revision that does not resolve, or that its branch does not confirm. | Refused as unresolved. |
+| More comments than the one page that is read. A comment whose parent is not in that page. A comment text longer than is kept. | A gap of the discussion, by its kind. The patches stay readable, and coverage is never complete. |
+| A page of comments that is not in the documented form, not the first page, or holds more than it asked for. A comment without a number or without its text, with a number twice, in a circle of answers, or of another pull request. | Refused as malformed. |
 
 A patch that was cut short excuses what it lacks and nothing of what it shows. Fewer lines than the list counts are part of the gap. More lines, another name or another status are a contradiction, since nothing that is missing could take them back. The same holds among the lines before the content: a rename line without its partner at the end of a section is a cut, and one that another line follows is malformed. An empty list with an empty diff is a complete comparison of no files.
 
@@ -265,7 +347,7 @@ The private journal records the plan identifier, actor, repository and change id
 * The authenticated account and each configured repository are bound by their stable remote identities. The bindings are resolved during setup and verified before publication. The configured identity governs reads as well: a renamed or reassigned `workspace/repository` name never causes another repository's code to be delivered to an agent.
 * The transport has a fixed HTTPS origin and typed request paths. It validates the method, destination, repository and the operation's body. It uses no proxy, whatever the environment says.
 * A write never follows a redirect. Capture follows neither a redirect nor a pagination link: every request goes to an address that Hardline built itself. Where a later read follows one, it is validated against the same origin, the same repository and the permitted endpoint shapes before a new request goes out.
-* A client is made for one configured repository. It can ask for the pull requests, commits, branches and comparisons of that repository and of no other.
+* A client is made for one configured repository. It can ask for the pull requests, commits, branches and comparisons of that repository, and for the first page of the comments of one of its pull requests, and for nothing of another repository.
 * Provider URLs, paths, descriptions, source code and comments are untrusted input.
 * Diagnostic output is redacted.
 

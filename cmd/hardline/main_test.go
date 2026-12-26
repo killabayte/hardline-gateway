@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -501,13 +503,48 @@ func TestMCPInitialize(t *testing.T) {
 	if info["name"] != "hardline" || info["version"] != version {
 		t.Errorf("serverInfo = %v", info)
 	}
-	// No tool exists yet, so no capability may promise one.
-	if capabilities := member(t, result, "capabilities"); len(capabilities) != 0 {
-		t.Errorf("capabilities = %v, want none", capabilities)
-	}
+	onlyTools(t, member(t, result, "capabilities"))
 	s.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+
+	// The tools, and a call of each that is refused on this machine: the
+	// configuration of the session is bound to no account, and no review
+	// is open. The executable has the real network and the real Keychain,
+	// and none of this may come near either.
+	s.send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	var names []string
+	for _, entry := range member(t, s.receive(), "result")["tools"].([]any) {
+		names = append(names, entry.(map[string]any)["name"].(string))
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"list_threads", "open_review", "read_patch"}) {
+		t.Errorf("the tools are %v", names)
+	}
+	for id, tc := range []struct{ call, want string }{
+		{`"name":"open_review","arguments":{"repo":"trial","change":"7"}`, "the account of the configuration is not bound to its identity. The owner runs hardline auth and starts the MCP server again"},
+		{`"name":"open_review","arguments":{"repo":"another","change":"7"}`, "no repository is configured under this name"},
+		{`"name":"open_review","arguments":{"repo":"trial","change":"7","url":"https://elsewhere.example/"}`, "the arguments are not what this tool takes"},
+		{`"name":"read_patch","arguments":{"review_id":"review_00000000000000000000000000000001","file_id":"file_00000000000000000000000000000002"}`, "no such review in this process. A review ends with the process that opened it"},
+		{`"name":"list_threads","arguments":{"review_id":"review_00000000000000000000000000000001"}`, "no such review in this process. A review ends with the process that opened it"},
+	} {
+		s.send(`{"jsonrpc":"2.0","id":` + strconv.Itoa(id+3) + `,"method":"tools/call","params":{` + tc.call + `}}`)
+		answer := s.receive()
+		result := member(t, answer, "result")
+		content, _ := result["content"].([]any)
+		if answer["id"] != float64(id+3) || result["isError"] != true || len(content) != 1 || content[0].(map[string]any)["text"] != tc.want || result["structuredContent"] != nil {
+			t.Errorf("the call {%s} was answered with %v", tc.call, answer)
+		}
+	}
 	s.end()
 	t.Logf("standard output of the session:\n%s", strings.Join(s.lines, ""))
+}
+
+// onlyTools checks that the server says of itself that it has tools, that
+// their list does not change, and nothing else.
+func onlyTools(t *testing.T, capabilities map[string]any) {
+	t.Helper()
+	if tools := member(t, capabilities, "tools"); len(capabilities) != 1 || len(tools) != 0 {
+		t.Errorf("capabilities = %v, want the tools alone", capabilities)
+	}
 }
 
 // The discovery request that replaces the handshake from 2026-07-28 on.
@@ -519,9 +556,7 @@ func TestMCPDiscover(t *testing.T) {
 	if info["name"] != "hardline" || info["version"] != version {
 		t.Errorf("serverInfo = %v", info)
 	}
-	if capabilities := member(t, result, "capabilities"); len(capabilities) != 0 {
-		t.Errorf("capabilities = %v, want none", capabilities)
-	}
+	onlyTools(t, member(t, result, "capabilities"))
 	versions, _ := result["supportedVersions"].([]any)
 	if len(versions) == 0 || versions[0] != "2026-07-28" {
 		t.Errorf("supportedVersions = %v, want 2026-07-28 first", versions)
@@ -563,8 +598,18 @@ func TestMCPClientConnects(t *testing.T) {
 	if result.ServerInfo == nil || result.ServerInfo.Name != "hardline" {
 		t.Errorf("serverInfo = %+v", result.ServerInfo)
 	}
-	if result.Capabilities != nil && result.Capabilities.Tools != nil {
-		t.Errorf("the server advertises tools: %+v", result.Capabilities.Tools)
+	if c := result.Capabilities; c == nil || c.Tools == nil || c.Tools.ListChanged || c.Logging != nil || c.Prompts != nil || c.Resources != nil || c.Completions != nil {
+		t.Errorf("the capabilities are %+v", c)
+	}
+	tools, err := cs.ListTools(ctx, nil)
+	if err != nil || len(tools.Tools) != 3 {
+		t.Fatalf("the tools are %+v (%v)", tools, err)
+	}
+	// A call that is refused on this machine: the configuration has no
+	// repository.
+	refused, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "open_review", Arguments: map[string]any{"repo": "trial", "change": "7"}})
+	if err != nil || !refused.IsError || len(refused.Content) != 1 || refused.Content[0].(*mcp.TextContent).Text != "no repository is configured under this name" {
+		t.Errorf("the call was answered with %+v (%v)", refused, err)
 	}
 	if err := cs.Close(); err != nil {
 		t.Errorf("Close = %v", err)

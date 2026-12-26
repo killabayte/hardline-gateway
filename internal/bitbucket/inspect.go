@@ -20,6 +20,11 @@ var (
 	fullRevision = regexp.MustCompile(`\A[0-9a-f]{40}\z`)
 )
 
+// ValidChange reports whether the text can be the identifier of a pull
+// request: a number as Bitbucket writes one, without a sign, a leading zero
+// or more than ten digits. It asks nobody.
+func ValidChange(change string) bool { return changeID.MatchString(change) }
+
 // Inspect reads what a pull request is now and returns its pin.
 //
 // A pull request names its two revisions by twelve characters. The pin
@@ -41,6 +46,13 @@ func (c *Client) Inspect(ctx context.Context, change forge.ChangeRef) (forge.Sta
 		State       *string `json:"state"`
 		Source      *side   `json:"source"`
 		Destination *side   `json:"destination"`
+		// What the pull request says of itself: its author's text.
+		Title       *string `json:"title"`
+		Description *string `json:"description"`
+		Summary     *struct {
+			Raw *string `json:"raw"`
+		} `json:"summary"`
+		Author *account `json:"author"`
 	}
 	if err := c.get(ctx, byName(*c.repo)+"pullrequests/"+change.Change, "", &pr); err != nil {
 		return forge.State{}, refused(err)
@@ -54,6 +66,23 @@ func (c *Client) Inspect(ctx context.Context, change forge.ChangeRef) (forge.Sta
 		return forge.State{}, &forge.Refusal{Reason: forge.NotOpen}
 	default:
 		return forge.State{}, &forge.Refusal{Reason: forge.Malformed}
+	}
+	// None of this is needed, and what is not there is not known. An
+	// author with an identity that is none is not an answer to go by.
+	var meta forge.Meta
+	author, ok := pr.Author.known()
+	if !ok {
+		return forge.State{}, &forge.Refusal{Reason: forge.Malformed}
+	}
+	meta.Author = author
+	if pr.Title != nil {
+		meta.Title = *pr.Title
+	}
+	switch {
+	case pr.Summary != nil && pr.Summary.Raw != nil:
+		meta.Description = *pr.Summary.Raw
+	case pr.Description != nil:
+		meta.Description = *pr.Description
 	}
 	// The destination says which repository the name leads to.
 	if pr.Destination == nil || pr.Source == nil {
@@ -100,7 +129,7 @@ func (c *Client) Inspect(ctx context.Context, change forge.ChangeRef) (forge.Sta
 		return forge.State{}, &forge.Refusal{Reason: forge.Unresolved}
 	}
 
-	return forge.State{Pin: forge.Pin{
+	return forge.State{Meta: meta, Pin: forge.Pin{
 		Repo:         *c.repo,
 		Change:       change.Change,
 		Source:       source,
@@ -109,6 +138,31 @@ func (c *Client) Inspect(ctx context.Context, change forge.ChangeRef) (forge.Sta
 		TargetBranch: targetBranch,
 		Semantics:    forge.Topic,
 	}}, nil
+}
+
+// account is an account as an answer names it.
+type account struct {
+	UUID        *string `json:"uuid"`
+	DisplayName *string `json:"display_name"`
+}
+
+// known returns what the answer says of the account: its identity in lower
+// case and the name that it shows, each only where the answer has it. ok is
+// false when the answer gives an identity that is none.
+func (a *account) known() (of forge.Account, ok bool) {
+	if a == nil {
+		return forge.Account{}, true
+	}
+	if a.UUID != nil {
+		if !identity.MatchString(*a.UUID) {
+			return forge.Account{}, false
+		}
+		of.ID = strings.ToLower(*a.UUID)
+	}
+	if a.DisplayName != nil {
+		of.Name = *a.DisplayName
+	}
+	return of, true
 }
 
 // side is one end of a pull request.
