@@ -1,4 +1,4 @@
-package config
+package privacy
 
 import (
 	"encoding/binary"

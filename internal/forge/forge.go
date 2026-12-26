@@ -302,6 +302,27 @@ type Step struct {
 	Body string
 }
 
+// Effect is what the answer of a provider to one step establishes.
+type Effect int
+
+const (
+	// Nothing is established by an answer that does not say one of these.
+	_ Effect = iota
+	// TookEffect: the provider did exactly what the step asked for.
+	TookEffect
+	// Refused: the provider definitely did not do it, and will not.
+	Refused
+)
+
+// Receipt is the answer of a provider to one step, as its adapter
+// understood it. The adapter has checked that the answer is about that step.
+type Receipt struct {
+	Effect Effect
+	// ID is the provider's identity of the comment that was made. A step
+	// that makes none has none, and neither has one that was refused.
+	ID string
+}
+
 // Reason is why a capture was refused.
 type Reason int
 
