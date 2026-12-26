@@ -113,8 +113,12 @@ func NewOn(d Disk, where func() (string, error), random io.Reader, now func() ti
 	return &Store{where: where, random: random, now: now, disk: d}
 }
 
-// uid is a variable so that a test can stand in for another user.
-var uid = os.Getuid
+// uid is a variable so that a test can stand in for another user, and
+// writable so that it can fail.
+var (
+	uid      = os.Getuid
+	writable = privacy.Writable
+)
 
 // place is the open directory of the journals.
 type place struct {
@@ -148,13 +152,9 @@ func (s *Store) open(create bool) (*place, error) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return refuse("it cannot be created (" + privacy.Reason(err) + ")")
 		}
-		switch err := os.Mkdir(path, 0o700); {
-		case err == nil:
-			// Whatever the umask took away.
-			if err := os.Chmod(path, 0o700); err != nil {
-				return refuse("it cannot be made private (" + privacy.Reason(err) + ")")
-			}
-		case !errors.Is(err, fs.ErrExist):
+		// What the umask takes away is not given back: by now the name may
+		// lead to something else.
+		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return refuse("it cannot be created (" + privacy.Reason(err) + ")")
 		}
 	}
@@ -352,7 +352,14 @@ func (s *Store) last(p *place) error {
 	if s.lasting != nil && os.SameFile(s.lasting, info) {
 		return nil
 	}
-	for path := filepath.Dir(p.path); privacy.Writable(path); path = filepath.Dir(path) {
+	for path := filepath.Dir(p.path); ; path = filepath.Dir(path) {
+		// Nobody has made a name in a directory that the user cannot change.
+		// Where that is not known, nothing says that the names last.
+		if can, err := writable(path); err != nil {
+			return err
+		} else if !can {
+			break
+		}
 		above, err := os.Open(path)
 		if err != nil {
 			return err

@@ -162,10 +162,12 @@ const (
 var errDisk = errors.New("the disk failed")
 
 // traced is a disk whose operations are in a trace, and fail where a test
-// says so. It does not wait until anything lasts.
+// says so. It waits until something lasts only where it is told to.
 type traced struct {
 	tr   *trace
 	fail func(n int, event string) fault
+	// lasts: a synchronization is made and not only noted.
+	lasts bool
 }
 
 func (d traced) do(event string, whole, part func()) error {
@@ -200,7 +202,13 @@ func (d traced) Write(f *os.File, lines []byte) (n int, err error) {
 }
 
 func (d traced) Sync(f *os.File) error {
-	return d.do("sync", func() {}, func() {})
+	var err error
+	failed := d.do("sync", func() {
+		if d.lasts {
+			err = f.Sync()
+		}
+	}, func() {})
+	return errors.Join(failed, err)
 }
 
 func (d traced) Truncate(f *os.File, size int64) (err error) {

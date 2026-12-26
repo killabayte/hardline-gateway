@@ -179,8 +179,13 @@ func stepLine(s journal.Submission, i int) string {
 // something.
 func pending(w io.Writer, s journal.Submission) {
 	if step, ok := s.Unresolved(); ok {
-		fmt.Fprintf(w, "  Step %d may have taken effect. Nothing else is submitted for this change until you have looked at it at the forge and run:\n", step)
-		fmt.Fprintf(w, "    hardline reconcile %s --step %d --outcome published|not-published\n", s.ID, step)
+		fmt.Fprintf(w, "  Step %d may have taken effect. Nothing else is submitted for this change until you have looked at it at the forge and recorded what you found.\n", step)
+		for _, one := range []struct {
+			when    string
+			finding journal.Finding
+		}{{"It took effect", journal.FoundPublished}, {"You established that it did not", journal.FoundNotPublished}} {
+			fmt.Fprintf(w, "  %s:\n    hardline reconcile %s --step %d --outcome %s\n", one.when, s.ID, step, one.finding)
+		}
 	}
 }
 
@@ -196,9 +201,10 @@ func show(w io.Writer, s journal.Submission) {
 	fmt.Fprintf(w, "  mode           %s\n  result         %s\n  stopped        %s\n", s.Plan.Mode, s.Result(), s.Stop)
 	if s.Live() {
 		fmt.Fprintf(w, "  verification   %s\n", verified(s))
-		if s.Verification != nil && s.Verification.Observed != nil {
-			o := s.Verification.Observed
-			fmt.Fprintf(w, "  observed       source %q, destination %q, base %q, verdict %q\n", o.Source, o.Destination, o.Base, o.Verdict)
+		if s.Verification != nil {
+			for _, o := range s.Verification.Observed {
+				fmt.Fprintf(w, "  observed       source %q, destination %q, base %q, verdict %q\n", o.Source, o.Destination, o.Base, o.Verdict)
+			}
 		}
 	}
 	fmt.Fprintf(w, "  plan           %s\n", s.PlanID)

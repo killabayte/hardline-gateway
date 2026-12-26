@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -130,6 +131,8 @@ func stopOf(ctx context.Context, err error) journal.Stop {
 		return journal.StopAuthor
 	case errors.Is(err, ErrVerdictMoved):
 		return journal.StopVerdict
+	case errors.Is(err, errDiscussionPart):
+		return journal.StopUnreadable
 	case errors.Is(err, ErrDiscussionMoved):
 		return journal.StopDiscussion
 	case refusal != nil && refusal.Reason == forge.NotOpen:
@@ -154,6 +157,15 @@ func elsewhere(reason forge.Reason) bool {
 type sight struct {
 	differs []journal.Subject
 	state   *forge.State
+}
+
+// shown returns the state where it is what shows that the revisions or the
+// verdict are otherwise.
+func (s sight) shown() *forge.State {
+	if slices.Contains(s.differs, journal.Revisions) || slices.Contains(s.differs, journal.Verdict) {
+		return s.state
+	}
+	return nil
 }
 
 // look asks what the change is now, and compares that with what was
@@ -241,22 +253,58 @@ func (r *Review) undisturbed(ctx context.Context, from Source, own []published) 
 		return sight{}, err
 	}
 	var seen sight
-	mine := map[string]bool{}
 	for _, comment := range own {
-		mine[comment.id] = true
 		if there, same := comment.lookFor(now, r.Actor); there && !same || !there && now.Complete() {
 			seen.differs = []journal.Subject{journal.Comments}
 		}
 	}
-	others := forge.ThreadSet{Gaps: now.Gaps}
-	for _, thread := range now.Threads {
-		thread.Comments = slices.DeleteFunc(slices.Clone(thread.Comments), func(c forge.Comment) bool { return mine[c.ID] })
-		others.Threads = append(others.Threads, thread)
+	if now.Complete() && !r.saysTheSame(now, own, "") {
+		seen.differs = append(seen.differs, journal.Discussion)
 	}
-	if !now.Complete() || len(seen.differs) > 0 || discussionPrint(others) != r.talkPrint {
+	switch {
+	case len(seen.differs) > 0:
 		return seen, ErrDiscussionMoved
+	case !now.Complete():
+		return seen, errDiscussionPart
+	default:
+		return seen, nil
 	}
-	return seen, nil
+}
+
+// errDiscussionPart: the discussion was not read whole, and what was read
+// of it shows nothing that is otherwise.
+var errDiscussionPart = fmt.Errorf("%w: a part of it", ErrDiscussionMoved)
+
+// saysTheSame reports whether a discussion that was read whole says what
+// the captured one did, apart from the comments of this submission. open is
+// the text of a comment whose outcome is not known, or empty: one comment of
+// the account that can be it may be there.
+func (r *Review) saysTheSame(now forge.ThreadSet, own []published, open string) bool {
+	without := func(more string) bool {
+		var others forge.ThreadSet
+		for _, thread := range now.Threads {
+			thread.Comments = slices.DeleteFunc(slices.Clone(thread.Comments), func(c forge.Comment) bool {
+				return c.ID == more || slices.ContainsFunc(own, func(p published) bool { return p.id == c.ID })
+			})
+			others.Threads = append(others.Threads, thread)
+		}
+		return discussionPrint(others) == r.talkPrint
+	}
+	if without("") {
+		return true
+	}
+	if open == "" {
+		return false
+	}
+	for _, thread := range now.Threads {
+		for _, c := range thread.Comments {
+			maybe := published{id: c.ID, body: open}
+			if _, same := maybe.lookFor(now, r.Actor); same && without(c.ID) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // verify looks at the change once more when nothing is sent any more, and
@@ -266,13 +314,14 @@ func (r *Review) undisturbed(ctx context.Context, from Source, own []published) 
 //
 // For a caller that gave up nothing more is asked.
 func (r *Review) verify(ctx context.Context, from Source, s journal.Submission, own []published, earlier sight) journal.Verification {
-	differs, missing, state := earlier.differs, []journal.Subject{}, earlier.state
-	verdicts := []forge.Verdict{r.Verdict}
+	differs, missing := earlier.differs, []journal.Subject{}
+	verdicts, open := []forge.Verdict{r.Verdict}, ""
 	for i, step := range s.Steps {
-		if s.Plan.Steps[i].Kind != forge.StepApprove {
-			continue
-		}
 		switch {
+		case s.Plan.Steps[i].Kind != forge.StepApprove:
+			if step.Unresolved() {
+				open = s.Plan.Steps[i].Body
+			}
 		case step.Outcome == journal.Confirmed:
 			verdicts = []forge.Verdict{forge.VerdictApproved}
 		case step.Unresolved():
@@ -286,9 +335,6 @@ func (r *Review) verify(ctx context.Context, from Source, s journal.Submission, 
 
 	seen, err := r.look(ctx, from, verdicts...)
 	differs = append(slices.Clone(differs), seen.differs...)
-	if len(seen.differs) > 0 && seen.state != nil {
-		state = seen.state
-	}
 	if err != nil && seen.state == nil {
 		missing = append(missing, journal.State, journal.Revisions, journal.Author, journal.Verdict)
 	}
@@ -305,7 +351,7 @@ func (r *Review) verify(ctx context.Context, from Source, s journal.Submission, 
 	if !compared {
 		missing = append(missing, journal.Comparison)
 	}
-	if len(own) > 0 {
+	if approves := s.Plan.Approves(); approves || len(own) > 0 {
 		var now forge.ThreadSet
 		err := gaveUp(ctx)
 		if err == nil {
@@ -320,8 +366,15 @@ func (r *Review) verify(ctx context.Context, from Source, s journal.Submission, 
 				differs = append(differs, journal.Comments)
 			}
 		}
+		switch {
+		case !approves:
+		case err != nil || !now.Complete():
+			missing = append(missing, journal.Discussion)
+		case !r.saysTheSame(now, own, open):
+			differs = append(differs, journal.Discussion)
+		}
 	}
-	return journal.Seen(differs, missing, state)
+	return journal.Seen(differs, missing, earlier.shown(), seen.shown())
 }
 
 // discussionPrint is a digest of what a discussion says: of each comment

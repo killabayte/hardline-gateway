@@ -69,7 +69,7 @@ const (
 	recoveryNothing    = "Nothing took effect. Open a fresh review to submit again."
 	recoveryChanged    = "The pull request is not what was reviewed, or not what this submission made of it: verification.differs says in what. Nothing was taken back. Tell the owner, who looks at the pull request at the forge."
 	recoveryUnverified = "The pull request could not be checked whole afterwards: verification.missing says what was not seen."
-	recoveryJournal    = "The journal could not record all of this. The owner runs: hardline log"
+	recoveryJournal    = "The journal failed, so it may know more or less of this than is said here, and nothing is sent again. The owner first runs hardline log. Only a step that is unknown there is looked up at the forge and recorded with hardline reconcile."
 )
 
 // said is a failure that a tool reports in words of this package.

@@ -61,7 +61,7 @@ On Linux there is no Keychain. After `init` and before the first `auth`, select 
 
 `init` writes the private configuration to `hardline/config.json` in your user configuration directory, or to the path you give with `--config`. A repository it adds starts in dry-run with disclosure on. No command sets live mode: you enable it for a repository by editing the file.
 
-A configuration that you name with `--config` needs the same `--config` on every command, also on a command that a message tells you to run. The stored token belongs to the place of its configuration.
+A configuration that you name with `--config` needs the same `--config` on every command that takes it (`init`, `auth`, `doctor` and `mcp`), also on a command that a message tells you to run. The stored token belongs to the place of its configuration.
 
 `auth` asks for your Bitbucket API token at a prompt that does not show it, or reads one line from standard input. The token is never an argument, and Hardline never writes it to the configuration or to its output. Before anything is stored, Bitbucket has to accept the token. Then `auth` stores it and records the identity of your account and of each repository that has none yet. A repository that cannot be read stays without an identity, and `auth` says so.
 
@@ -73,11 +73,11 @@ A later `auth` replaces the stored token and binds what is still unbound. It doe
 
 ### The journal
 
-Every submission is recorded in the directory `hardline/journal` of your user configuration directory, whatever `--config` says. That is `~/Library/Application Support/hardline/journal` on macOS and `~/.config/hardline/journal` on Linux. The files are readable for your user alone. They hold the plan with the texts of its comments, also those of a dry-run, what became of each step, and neither your token nor the patches. An MCP client that keeps its own transcript keeps these texts there as well.
+Every submission is recorded in the directory `hardline/journal` of your user configuration directory, whatever `--config` says. That is `~/Library/Application Support/hardline/journal` on macOS and `~/.config/hardline/journal` on Linux, or below `XDG_CONFIG_HOME` where that is set. The files are readable for your user alone. They hold the plan with the texts of its comments, also those of a dry-run, what became of each step, and neither your token nor the patches. An MCP client that keeps its own transcript keeps these texts there as well.
 
 `hardline log` shows what was submitted, the newest first, and `hardline log SUBMISSION` shows one with its texts. It reads the journal alone and needs no token.
 
-Where the outcome of a step is not known, because the answer never came or the process ended, Hardline sends nothing again and submits nothing else for that pull request. Look at the pull request on Bitbucket, then run the `hardline reconcile` command that `log` shows. It asks you to confirm at the terminal and records what you found. That you do not see a comment is not enough to say that it was not published: it may still arrive, or may have been deleted. [Recovery](docs/SYSTEM-DESIGN.md#recovery) says more.
+Where the outcome of a step is not known, because the answer never came or the process ended, Hardline sends nothing again and submits nothing else for that pull request. Look at the pull request on Bitbucket, then run one of the two `hardline reconcile` commands that `log` shows, the one that says what you found. It asks you to confirm at the terminal and records what you found. That you do not see a comment is not enough to say that it was not published: it may still arrive, or may have been deleted. [Recovery](docs/SYSTEM-DESIGN.md#recovery) says more.
 
 The journal is kept until you remove it. Without it Hardline does not know what it published, and the same plan can be published twice.
 
@@ -87,7 +87,7 @@ Create an API token with scopes in your Atlassian account, for Bitbucket, with `
 
 On macOS the token is kept in the Keychain, one item for each configuration file. The item belongs to the location of the file, so a configuration that you move needs `hardline auth` again. Hardline reads only an item that it stored itself. Any program that runs under your account can ask the Keychain for the item, as it can read the configuration: Hardline controls what an agent does through it and is not a sandbox.
 
-On Linux, or when you prefer it, write `"credential": "env"` in the configuration and give the token in the environment variable `HARDLINE_BITBUCKET_TOKEN`. With this store `auth` asks for nothing and stores nothing: it has Bitbucket verify the token that the variable holds and records the identities that are missing. Every command needs the variable. Hardline uses the one store that the configuration names and never falls back to the other.
+On Linux, or when you prefer it, write `"credential": "env"` in the configuration and give the token in the environment variable `HARDLINE_BITBUCKET_TOKEN`. With this store `auth` asks for nothing and stores nothing: it has Bitbucket verify the token that the variable holds and records the identities that are missing. Every command that contacts Bitbucket needs the variable. Hardline uses the one store that the configuration names and never falls back to the other.
 
 ### Identities and live mode
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -63,6 +64,12 @@ func parseRuling(args []string) (out ruling, problem string) {
 	return ruling{ids[0], n, finding}, ""
 }
 
+// unread reports whether a problem is that a journal could not be read.
+func unread(err error) bool {
+	var problem *journal.Problem
+	return errors.As(err, &problem)
+}
+
 // runReconcile records what the owner found out of a step whose outcome is
 // not known. It asks nothing of the forge and sends nothing there. The owner
 // sees the step and confirms at the terminal. The journal of the change is
@@ -88,9 +95,12 @@ func (p *program) runReconcile(args []string) int {
 	store := p.submissions()
 	found, problems := find(store, asked.id)
 	switch {
-	case len(found) == 0:
+	case slices.ContainsFunc(problems, unread):
+		// The one that was not read can have the submission, too.
 		p.report(problems)
-		return refuse("there is no such submission in the journals that could be read")
+		return refuse("every journal has to be read to know which submission this is")
+	case len(found) == 0:
+		return refuse("there is no such submission")
 	case len(found) > 1:
 		return refuse("more than one journal has a submission with this identifier")
 	}

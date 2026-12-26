@@ -29,6 +29,7 @@ type recording struct {
 	still
 	mu       sync.Mutex
 	sent     []forge.Step
+	refused  map[int]bool
 	approved bool
 	source   string // in the place of the usual revision
 	// answer decides on a step in the place of the usual receipt.
@@ -59,7 +60,7 @@ func (r *recording) Threads(context.Context, forge.ChangeRef) (forge.ThreadSet, 
 	defer r.mu.Unlock()
 	var set forge.ThreadSet
 	for i, step := range r.sent {
-		if step.Kind != forge.StepApprove {
+		if step.Kind != forge.StepApprove && !r.refused[i+1] {
 			set.Threads = append(set.Threads, forge.Thread{Resolution: forge.ThreadUnresolved, Comments: []forge.Comment{{ID: strconv.Itoa(i + 1), Author: forge.Account{ID: testActor}, Body: step.Body}}})
 		}
 	}
@@ -78,10 +79,16 @@ func (r *recording) Send(_ context.Context, _ forge.Pin, step forge.Step) (forge
 	if r.on != nil {
 		r.on(n)
 	}
-	if r.answer != nil {
-		return r.answer(n, usual)
+	if r.answer == nil {
+		return usual, nil
 	}
-	return usual, nil
+	receipt, err := r.answer(n, usual)
+	if receipt.Effect == forge.Refused {
+		r.mu.Lock()
+		r.refused = map[int]bool{n: true}
+		r.mu.Unlock()
+	}
+	return receipt, err
 }
 
 func (r *recording) steps() int {
@@ -260,6 +267,45 @@ func TestWhatASubmissionSaysOfItsRecovery(t *testing.T) {
 	}
 }
 
+// Where nobody looked at the pull request afterwards, the answer says of
+// everything that it was not seen.
+func TestASubmissionThatNobodyLookedAtAfterwards(t *testing.T) {
+	r := &recording{}
+	g, dir := publisherOf(t, r)
+	id, plan := drafted(t, g)
+	rv, _ := g.store.Review(id)
+	// Another process recorded its intent, and is gone.
+	shown, _, err := rv.Preview(bitbucket.Plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terms := rv.Terms()
+	h := journal.Header{Alias: terms.Alias, Author: rv.Author.ID, Coverage: journal.Coverage{Files: 1, PatchesDelivered: 1, DiscussionCaptured: true, Pages: 1, PagesDelivered: 1, Complete: true}, Plan: journal.Plan{
+		Provider: terms.Provider, Actor: terms.Actor, Pin: rv.Pin, Verdict: rv.Verdict, Mode: terms.Mode, Grants: terms.Grants, Disclosure: terms.Disclosure, Steps: shown.Steps,
+	}}
+	c, err := journalIn(dir).Open(h.Plan.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Begin(h); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	out := submitted(t, succeeds(t, g, "submit_review", map[string]any{"review_id": id, "plan_id": plan}))
+	v := out.Verification
+	if !out.Replayed || out.Stopped != "interrupted" || out.Steps[0].Reason != "unrecorded" || v.Result != "unverified" || len(v.Differs) != 0 ||
+		!slices.Equal(v.Missing, []journal.Subject{journal.State, journal.Revisions, journal.Author, journal.Verdict, journal.Comparison, journal.Discussion, journal.Outcomes}) ||
+		out.Recovery != recoveryUncertain+" "+recoveryUnverified || r.steps() != 0 {
+		t.Errorf("submit_review says %+v with %+v", out, v)
+	}
+	// Where the journal failed the owner looks there first.
+	s := journal.Submission{Stop: journal.StopJournal, Steps: []journal.Step{{Outcome: journal.Unknown, Reason: journal.Unrecorded}}}
+	s.Plan.Mode = journal.Live
+	if got := recoveryOf(s); got != recoveryJournal+" "+recoveryUnverified {
+		t.Errorf("after a failure of the journal: %s", got)
+	}
+}
+
 // A caller that gives up during a publication is still answered with what
 // became of it, since that is recorded whether or not anybody hears it.
 func TestAPublicationStandsForACallerThatGaveUp(t *testing.T) {
@@ -389,10 +435,10 @@ func TestTheServerWaitsForAStepThatWasSent(t *testing.T) {
 // as a plan has, with the longest identities, and everything to say of them.
 func TestTheWidestSubmissionFits(t *testing.T) {
 	longest := strings.Repeat("<", 256)
-	all := []journal.Subject{journal.State, journal.Revisions, journal.Author, journal.Verdict, journal.Comparison, journal.Comments, journal.Outcomes}
+	all := []journal.Subject{journal.State, journal.Revisions, journal.Author, journal.Verdict, journal.Comparison, journal.Comments, journal.Discussion, journal.Outcomes}
 	made := review.Submission{Replayed: true, Submission: journal.Submission{
 		ID: "submission_" + strings.Repeat("f", 32), PlanID: strings.Repeat("f", review.PlanWidth), Stop: journal.StopUnreadable,
-		Verification: &journal.Verification{Result: journal.VerifiedChanged, Differs: all, Missing: all, Observed: &journal.Observed{Source: longest, Destination: longest, Base: longest, Verdict: forge.VerdictChangesRequested}},
+		Verification: &journal.Verification{Result: journal.VerifiedChanged, Differs: all, Missing: all, Observed: slices.Repeat([]journal.Observed{{Source: longest, Destination: longest, Base: longest, Verdict: forge.VerdictChangesRequested}}, 2)},
 	}}
 	made.Plan.Mode = journal.Live
 	for range journal.MaxSteps {

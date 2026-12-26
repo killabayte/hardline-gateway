@@ -3,9 +3,6 @@ package review
 import (
 	"errors"
 	"slices"
-	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/killabayte/hardline-gateway/internal/forge"
 	"github.com/killabayte/hardline-gateway/internal/journal"
@@ -14,21 +11,21 @@ import (
 const (
 	// MaxComments is how many comments one draft has at most, the summary
 	// among them.
-	MaxComments = 10
+	MaxComments = journal.MaxComments
 	// MaxText is how many bytes of UTF-8 one text of a draft has at most,
 	// before the footer.
-	MaxText = 4 << 10
+	MaxText = journal.MaxText
 	// Footer says in every published text who wrote it, where the owner has
 	// not switched that off.
-	Footer = "Reviewed with an AI agent on behalf of the account owner."
+	Footer = journal.Footer
 	// ModeDryRun is the mode in which a submission is simulated, and ModeLive
 	// the one in which it is published.
 	ModeDryRun = journal.DryRun
 	ModeLive   = journal.Live
 
 	// The grants that this release knows how to use.
-	grantComment = "comment"
-	grantApprove = "approve"
+	grantComment = journal.GrantComment
+	grantApprove = journal.GrantApprove
 )
 
 // The failures of an operation on a draft. Their texts are written here and
@@ -69,15 +66,6 @@ func (t Terms) same(as Terms) bool {
 
 func (t Terms) grant(action string) bool { return slices.Contains(t.Grants, action) }
 
-// shows reports whether a reader sees the character: a letter, a digit, a
-// sign or a symbol. Space, control and formatting characters show nothing,
-// and neither do marks without what they stand on, nor the letters and the
-// one symbol that Unicode has for an empty place.
-func shows(r rune) bool {
-	const brailleBlank = '\u2800'
-	return unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) && !unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) && r != brailleBlank
-}
-
 // NewDraft returns the draft with those texts, exactly as they are. A
 // summary that is nil is none. A text that is given has to have a character
 // that shows.
@@ -106,7 +94,7 @@ func check(draft forge.Draft) error {
 		return ErrDraftCount
 	}
 	for _, text := range texts {
-		if len(text) > MaxText || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || !strings.ContainsFunc(text, shows) {
+		if !journal.ValidText(text) {
 			return ErrDraftText
 		}
 	}
@@ -117,18 +105,14 @@ func check(draft forge.Draft) error {
 }
 
 // rendered returns the draft with the texts as they are published: with the
-// footer under every one of them, or word for word as they were given. What
-// a text says itself makes no difference.
+// footer under every one of them, or word for word as they were given.
 func rendered(draft forge.Draft, disclosure bool) forge.Draft {
-	if !disclosure {
-		return draft
-	}
 	out := forge.Draft{Decision: draft.Decision}
 	for _, body := range draft.Comments {
-		out.Comments = append(out.Comments, body+"\n\n"+Footer)
+		out.Comments = append(out.Comments, journal.Published(body, disclosure))
 	}
 	if draft.Summary != "" {
-		out.Summary = draft.Summary + "\n\n" + Footer
+		out.Summary = journal.Published(draft.Summary, disclosure)
 	}
 	return out
 }
@@ -310,10 +294,6 @@ func (r *Review) on() forge.ChangeRef {
 
 // PlanWidth is the length of the identifier of a plan.
 const PlanWidth = journal.PlanWidth
-
-// A journal takes every plan that a draft can make: the comments, the
-// summary among them, and a verdict.
-const _ = uint(journal.MaxSteps - MaxComments - 1)
 
 // plan returns the plan of those steps under the terms of the review.
 func (r *Review) plan(steps []forge.Step) journal.Plan {

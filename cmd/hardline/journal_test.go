@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/hex"
 	"io"
 	"os"
 	"os/exec"
@@ -141,7 +142,8 @@ func TestLogListsTheSubmissions(t *testing.T) {
 	cut := n.published("9", "SECRET-TEXT", "", done("61"))
 	before := n.files()
 	code, out, errs := n.run("log")
-	if code != exitOK || errs != "" || strings.Contains(out, "SECRET") {
+	// What the owner copies into a shell has to be one command.
+	if code != exitOK || errs != "" || strings.Contains(out, "SECRET") || strings.ContainsAny(out, "|<>&;$") {
 		t.Errorf("log = %d, %q", code, errs)
 	}
 	want := cut + `  2026-12-26 10:14:00 UTC  live  partial
@@ -157,8 +159,11 @@ func TestLogListsTheSubmissions(t *testing.T) {
   1 comment: confirmed, "51" at the forge
   2 summary: unknown (no_answer)
   3 approve: not_attempted
-  Step 2 may have taken effect. Nothing else is submitted for this change until you have looked at it at the forge and run:
-    hardline reconcile ` + open + ` --step 2 --outcome published|not-published
+  Step 2 may have taken effect. Nothing else is submitted for this change until you have looked at it at the forge and recorded what you found.
+  It took effect:
+    hardline reconcile ` + open + ` --step 2 --outcome published
+  You established that it did not:
+    hardline reconcile ` + open + ` --step 2 --outcome not-published
 
 ` + full + `  TIME  live  published
   change "8" of "workspace/disposable-repo", configured as "trial"
@@ -209,7 +214,7 @@ func TestLogShowsASubmission(t *testing.T) {
 		`  change         "7\x1b]0;x\a"` + "\n", `  source         "` + strings.Repeat("a", 40) + `"` + "\n", `  branches       "feature" into "main", compared as "topic", base ""` + "\n",
 		"  verdict before none\n", "  coverage       complete: true; files 1, with gaps 0, delivered 1, not read 0; discussion captured whole, pages 1, delivered 1\n",
 		"  1 comment: unknown (no_answer)\n" + `      "one\x1b[2J\r\n"` + "\n" + `      "\u202etwo\u009b\n"` + "\n", "  2 summary: not_attempted\n" + `      "Fine."` + "\n",
-		"    hardline reconcile " + id + " --step 1 --outcome published|not-published\n",
+		"  It took effect:\n    hardline reconcile " + id + " --step 1 --outcome published\n  You established that it did not:\n    hardline reconcile " + id + " --step 1 --outcome not-published\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log does not say %q:\n%s", want, out)
@@ -427,15 +432,49 @@ func TestReconcileThatIsRefused(t *testing.T) {
 		t.Errorf("a journal in use: %d, %q", code, errs)
 	}
 	held.Close()
-	// And a history that is there twice is not one of them.
-	for _, content := range n.files() {
-		if strings.Contains(content, id) {
-			n.must(os.WriteFile(filepath.Join(n.dir, strings.Repeat("0", 64)+".jsonl"), []byte(content), 0o600))
-		}
+
+	// While another journal cannot be read, nobody knows that this is the
+	// only one with the submission.
+	other, err := n.store().Open(n.plan(journal.DryRun, "8", "y").Plan.Key())
+	n.must(err)
+	if code, _, errs := n.answers("yes\r", nil, id, "--step", "2", "--outcome", "published"); code != exitFailure || !strings.Contains(errs, "in use") || !strings.Contains(errs, "every journal has to be read") || strings.Contains(errs, "Type yes") {
+		t.Errorf("another journal in use: %d, %q", code, errs)
 	}
-	if code, _, errs := n.answers("", nil, "submission_"+strings.Repeat("0", 32), "--step", "2", "--outcome", "published"); code != exitFailure || !strings.Contains(errs, strings.Repeat("0", 64)) {
-		t.Errorf("a copy of a journal: %d, %q", code, errs)
+	other.Close()
+	unchanged("another journal in use")
+	broken := filepath.Join(n.dir, strings.Repeat("0", 64)+".jsonl")
+	n.must(os.WriteFile(broken, []byte("{}\n"), 0o600))
+	if code, _, errs := n.answers("yes\r", nil, id, "--step", "2", "--outcome", "published"); code != exitFailure || !strings.Contains(errs, strings.Repeat("0", 64)) || !strings.Contains(errs, "every journal has to be read") {
+		t.Errorf("a damaged journal beside it: %d, %q", code, errs)
 	}
+	n.must(os.Remove(broken))
+	// The same submission in the journal of another change, as nobody but a
+	// person makes it.
+	twin := n.plan(journal.Live, "9", "x")
+	c, err := journal.New(n.where, strings.NewReader(fromID(t, id)), time.Now).Open(twin.Plan.Key())
+	n.must(err)
+	n.must(c.Begin(twin))
+	c.Close()
+	if code, _, errs := n.answers("yes\r", nil, id, "--step", "2", "--outcome", "published"); code != exitFailure || !strings.Contains(errs, "more than one journal") {
+		t.Errorf("the submission twice: %d, %q", code, errs)
+	}
+	// A file that is none of the journals says nothing of them.
+	n.must(os.RemoveAll(n.dir))
+	id = n.published("7", "x", journal.StopUncertain, lost)
+	n.must(os.WriteFile(filepath.Join(n.dir, "notes.txt"), nil, 0o600))
+	if code, out, errs := n.answers("yes\r", nil, id, "--step", "1", "--outcome", "published"); code != exitOK || out == "" {
+		t.Errorf("beside another file: %d, %q, %q", code, out, errs)
+	}
+}
+
+// fromID returns the bytes that an identifier was made from.
+func fromID(t *testing.T, id string) string {
+	t.Helper()
+	bits, err := hex.DecodeString(strings.TrimPrefix(id, "submission_"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(bits)
 }
 
 // The executable keeps the submissions of the user below their own

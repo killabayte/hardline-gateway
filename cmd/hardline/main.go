@@ -39,7 +39,7 @@ Usage:
   hardline doctor [--config PATH]
   hardline mcp [--config PATH]
   hardline log [SUBMISSION]
-  hardline reconcile SUBMISSION --step N --outcome published|not-published
+  hardline reconcile SUBMISSION --step N --outcome OUTCOME
   hardline version
   hardline help
 
@@ -61,8 +61,8 @@ Commands:
            With a SUBMISSION, show all of that one, with its texts.
   reconcile
            Record what became of a step whose outcome is not known, after you
-           looked at the pull request at the forge. It sends nothing. You
-           confirm it at the terminal.
+           looked at the pull request at the forge: published or
+           not-published. It sends nothing. You confirm it at the terminal.
   version  Print the version.
   help     Print this text.
 
@@ -71,9 +71,10 @@ withdraw_request_changes, decline.
 
 Without --config the configuration is hardline/config.json in your user
 configuration directory. A configuration that you name with --config needs
-the same --config on every command, also on one that a message tells you to
-run: the stored token belongs to the place of its configuration. No command
-sets live mode: you enable it for a repository by editing the configuration.
+the same --config on every command that takes it, also on one that a message
+tells you to run: the stored token belongs to the place of its configuration.
+No command sets live mode: you enable it for a repository by editing the
+configuration.
 
 Submissions are kept in the directory hardline/journal of your user
 configuration directory, whatever --config says, with the texts of the plan,

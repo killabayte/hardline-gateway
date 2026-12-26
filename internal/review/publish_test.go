@@ -373,14 +373,14 @@ func TestAChangeThatMovesDuringAPublication(t *testing.T) {
 
 		"a new comment": {func(w *world) {
 			w.discussion.Threads = append(w.discussion.Threads, forge.Thread{Resolution: forge.ThreadUnresolved, Comments: []forge.Comment{{ID: "9", Body: "stop"}}})
-		}, journal.StopDiscussion, nil, nil, journal.Observed{}, true},
+		}, journal.StopDiscussion, []journal.Subject{journal.Discussion}, nil, journal.Observed{}, true},
 		"a new comment of the account itself": {func(w *world) {
 			w.discussion.Threads = append(w.discussion.Threads, forge.Thread{Resolution: forge.ThreadUnresolved, Comments: []forge.Comment{{ID: "9", Author: forge.Account{ID: viewer}, Body: w.sent[0].Body}}})
-		}, journal.StopDiscussion, nil, nil, journal.Observed{}, true},
-		"an answer to the summary":      {reply, journal.StopDiscussion, nil, nil, journal.Observed{}, true},
-		"an earlier comment edited":     {func(w *world) { w.discussion.Threads[0].Comments[1].Body = "no" }, journal.StopDiscussion, nil, nil, journal.Observed{}, true},
-		"more comments than are read":   {func(w *world) { w.discussion.Gaps = []forge.DiscussionGap{forge.MoreComments} }, journal.StopDiscussion, nil, nil, journal.Observed{}, true},
-		"no discussion":                 {func(w *world) { w.threadsErr = unavailable }, journal.StopUnreadable, nil, []journal.Subject{journal.Comments}, journal.Observed{}, true},
+		}, journal.StopDiscussion, []journal.Subject{journal.Discussion}, nil, journal.Observed{}, true},
+		"an answer to the summary":      {reply, journal.StopDiscussion, []journal.Subject{journal.Discussion}, nil, journal.Observed{}, true},
+		"an earlier comment edited":     {func(w *world) { w.discussion.Threads[0].Comments[1].Body = "no" }, journal.StopDiscussion, []journal.Subject{journal.Discussion}, nil, journal.Observed{}, true},
+		"more comments than are read":   {func(w *world) { w.discussion.Gaps = []forge.DiscussionGap{forge.MoreComments} }, journal.StopUnreadable, nil, []journal.Subject{journal.Discussion}, journal.Observed{}, true},
+		"no discussion":                 {func(w *world) { w.threadsErr = unavailable }, journal.StopUnreadable, nil, []journal.Subject{journal.Comments, journal.Discussion}, journal.Observed{}, true},
 		"the summary edited":            {mine(func(c *forge.Comment) { c.Body = "something else" }), journal.StopDiscussion, []journal.Subject{journal.Comments}, nil, journal.Observed{}, true},
 		"the summary deleted":           {mine(func(c *forge.Comment) { c.Deleted = true }), journal.StopDiscussion, []journal.Subject{journal.Comments}, nil, journal.Observed{}, true},
 		"the summary pending":           {mine(func(c *forge.Comment) { c.Pending = true }), journal.StopDiscussion, []journal.Subject{journal.Comments}, nil, journal.Observed{}, true},
@@ -388,7 +388,7 @@ func TestAChangeThatMovesDuringAPublication(t *testing.T) {
 		"the summary of nobody":         {mine(func(c *forge.Comment) { c.Author.ID = "" }), journal.StopDiscussion, []journal.Subject{journal.Comments}, nil, journal.Observed{}, true},
 		"the summary on a line":         {mine(func(c *forge.Comment) { c.Inline = &forge.Inline{Path: "a"} }), journal.StopDiscussion, []journal.Subject{journal.Comments}, nil, journal.Observed{}, true},
 		"the summary as an answer":      {mine(func(c *forge.Comment) { c.Parent = "41" }), journal.StopDiscussion, []journal.Subject{journal.Comments}, nil, journal.Observed{}, true},
-		"the summary with another name": {mine(func(c *forge.Comment) { c.ID = "9" }), journal.StopDiscussion, []journal.Subject{journal.Comments}, nil, journal.Observed{}, true},
+		"the summary with another name": {mine(func(c *forge.Comment) { c.ID = "9" }), journal.StopDiscussion, []journal.Subject{journal.Comments, journal.Discussion}, nil, journal.Observed{}, true},
 		"the summary is gone":           {func(w *world) { w.discussion.Threads = w.discussion.Threads[:4] }, journal.StopDiscussion, []journal.Subject{journal.Comments}, nil, journal.Observed{}, true},
 		"the summary twice": {func(w *world) {
 			w.discussion.Threads = append(w.discussion.Threads, w.discussion.Threads[4])
@@ -401,7 +401,7 @@ func TestAChangeThatMovesDuringAPublication(t *testing.T) {
 		"the summary detached": {func(w *world) { w.discussion.Threads[4].Detached = true }, journal.StopDiscussion, []journal.Subject{journal.Comments}, nil, journal.Observed{}, true},
 		"the summary not in what was read": {func(w *world) {
 			w.discussion.Threads, w.discussion.Gaps = w.discussion.Threads[:4], []forge.DiscussionGap{forge.MoreComments}
-		}, journal.StopDiscussion, nil, []journal.Subject{journal.Comments}, journal.Observed{}, true},
+		}, journal.StopUnreadable, nil, []journal.Subject{journal.Comments, journal.Discussion}, journal.Observed{}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, sent := range []int{1, 3} {
@@ -422,9 +422,9 @@ func TestAChangeThatMovesDuringAPublication(t *testing.T) {
 				v := made.Verification
 				observed := journal.Observed{}
 				if v.Observed != nil {
-					observed = *v.Observed
+					observed = v.Observed[0]
 				}
-				if !slices.Equal(v.Differs, tc.differs) || !slices.Equal(v.Missing, tc.missing) || observed != tc.observed {
+				if len(v.Observed) > 1 || !slices.Equal(v.Differs, tc.differs) || !slices.Equal(v.Missing, tc.missing) || observed != tc.observed {
 					t.Errorf("after %d steps the verification is %+v, observed %+v", sent, v, observed)
 				}
 				for i, step := range made.Steps {
@@ -460,7 +460,7 @@ func TestAChangeThatMovesAndComesBack(t *testing.T) {
 		}
 		r, id := prepared(t, "live", everything)
 		made, err := p.submit(context.Background(), r, id)
-		if v := made.Verification; err != nil || made.Stop != journal.StopMoved || v.Result != journal.VerifiedChanged || !slices.Contains(v.Differs, journal.Revisions) || v.Observed == nil || v.Observed.Source != pin.Destination {
+		if v := made.Verification; err != nil || made.Stop != journal.StopMoved || v.Result != journal.VerifiedChanged || !slices.Contains(v.Differs, journal.Revisions) || len(v.Observed) != 1 || v.Observed[0].Source != pin.Destination {
 			t.Errorf("%s: %s, %+v, %v", name, made.Stop, v, err)
 		}
 	}
@@ -481,6 +481,100 @@ func TestAChangeThatMovesAndComesBack(t *testing.T) {
 	made, err := p.submit(context.Background(), r, id)
 	if v := made.Verification; err != nil || made.Stop != journal.StopDiscussion || !slices.Equal(v.Differs, []journal.Subject{journal.Comments}) {
 		t.Errorf("an edited summary that cannot be read again: %s, %+v, %v", made.Stop, v, err)
+	}
+}
+
+// The change moves, comes back, and is otherwise in another way by then.
+// Both are told, each as it was seen.
+func TestAChangeThatMovesTwice(t *testing.T) {
+	moved := func(w *world) { w.state.Pin.Source = pin.Destination }
+	asked := func(w *world) { w.state.Verdict = forge.VerdictChangesRequested }
+	first := journal.Observed{Source: pin.Destination, Destination: pin.Destination, Verdict: forge.VerdictNone}
+	second := journal.Observed{Source: pin.Source, Destination: pin.Destination, Verdict: forge.VerdictChangesRequested}
+	for name, tc := range map[string]struct {
+		one, other func(*world)
+		stop       journal.Stop
+		want       []journal.Observed
+	}{
+		"the revisions first": {moved, asked, journal.StopMoved, []journal.Observed{first, second}},
+		"the verdict first":   {asked, moved, journal.StopVerdict, []journal.Observed{second, first}},
+	} {
+		p := newPlace(t)
+		usual, inspected := p.state, 0
+		p.tr.after = func(_ int, event string) {
+			switch {
+			case event == "send comment" && len(p.sent) == 1:
+				tc.one(p.world)
+				inspected = 0
+			case event == "inspect":
+				if inspected++; inspected == 1 && len(p.sent) == 1 {
+					p.state = usual
+					tc.other(p.world)
+				}
+			}
+		}
+		r, id := prepared(t, "live", everything)
+		made, err := p.submit(context.Background(), r, id)
+		if v := made.Verification; err != nil || made.Stop != tc.stop || !slices.Equal(v.Observed, tc.want) || !slices.Equal(v.Differs, []journal.Subject{journal.Revisions, journal.Verdict}) {
+			t.Errorf("%s: %s, %+v, %v", name, made.Stop, v, err)
+		}
+	}
+}
+
+// What others said before the approval stays in the result, also where
+// they take it back and where the end cannot be recorded.
+func TestADiscussionThatMovesStaysInTheResult(t *testing.T) {
+	for name, tc := range map[string]struct{ gone, broken bool }{"it stays": {}, "it is taken back": {gone: true}, "the end fails": {broken: true}, "both": {true, true}} {
+		p := newPlace(t)
+		before := 0
+		p.tr.after = func(_ int, event string) {
+			switch {
+			case event == "send summary":
+				before = len(p.discussion.Threads)
+				p.discussion.Threads = append(p.discussion.Threads, forge.Thread{Resolution: forge.ThreadUnresolved, Comments: []forge.Comment{{ID: "9", Author: forge.Account{ID: somebody}, Body: "wait"}}})
+			case event == "threads" && before > 0 && tc.gone:
+				p.discussion.Threads = p.discussion.Threads[:before]
+			}
+		}
+		p.disk.fail = func(_ int, event string) fault {
+			if tc.broken && strings.HasPrefix(event, "write end") {
+				return undone
+			}
+			return works
+		}
+		r, id := prepared(t, "live", everything)
+		made, err := p.submit(context.Background(), r, id)
+		stop := map[bool]journal.Stop{false: journal.StopDiscussion, true: journal.StopJournal}[tc.broken]
+		if v := made.Verification; err != nil || made.Stop != stop || v.Result != journal.VerifiedChanged || !slices.Equal(v.Differs, []journal.Subject{journal.Discussion}) || len(p.sent) != 3 {
+			t.Errorf("%s: %s, %+v, %v", name, made.Stop, v, err)
+		}
+	}
+
+	// Whatever others say is nothing to a plan without an approval.
+	p := newPlace(t)
+	p.tr.after = func(_ int, event string) {
+		if event == "send comment" {
+			p.discussion.Threads = append(p.discussion.Threads, forge.Thread{Resolution: forge.ThreadUnresolved, Comments: []forge.Comment{{ID: "9", Body: "wait"}}})
+			p.discussion.Gaps = []forge.DiscussionGap{forge.MoreComments}
+		}
+	}
+	r, id := prepared(t, "live", draftOf(forge.Keep, "", "one"))
+	if made, err := p.submit(context.Background(), r, id); err != nil || made.Verification.Result != journal.VerifiedSame {
+		t.Errorf("a comment alone: %+v, %v", made.Verification, err)
+	}
+	// A comment without an answer may be there, and only that one.
+	for name, more := range map[string]bool{"the comment alone": false, "with another one": true} {
+		p := newPlace(t)
+		p.answer = func(int, forge.Receipt) (bool, forge.Receipt, error) { return true, forge.Receipt{}, errStop }
+		p.tr.after = func(_ int, event string) {
+			if event == "send comment" && more {
+				p.discussion.Threads = append(p.discussion.Threads, forge.Thread{Resolution: forge.ThreadUnresolved, Comments: []forge.Comment{{ID: "9", Author: forge.Account{ID: viewer}, Body: "x"}}})
+			}
+		}
+		r, id := prepared(t, "live", everything)
+		if made, err := p.submit(context.Background(), r, id); err != nil || slices.Contains(made.Verification.Differs, journal.Discussion) != more || slices.Contains(made.Verification.Missing, journal.Discussion) {
+			t.Errorf("%s: %+v, %v", name, made.Verification, err)
+		}
 	}
 }
 
@@ -506,12 +600,14 @@ func TestTheVerification(t *testing.T) {
 		"it cannot be read":    {func(w *world) { w.inspectErr = errStop }, nil, subjects{journal.State, journal.Revisions, journal.Author, journal.Verdict, journal.Comparison}},
 		"a comment is gone":    {func(w *world) { w.discussion.Threads = slices.Delete(w.discussion.Threads, 2, 3) }, subjects{journal.Comments}, nil},
 		"a comment edited":     {func(w *world) { w.discussion.Threads[2].Comments[0].Body = "x" }, subjects{journal.Comments}, nil},
-		"no discussion":        {func(w *world) { w.threadsErr = errStop }, nil, subjects{journal.Comments}},
-		"a comment of others":  {func(w *world) { w.discussion.Threads = append(w.discussion.Threads, talk().Threads[1]) }, nil, nil},
+		"no discussion":        {func(w *world) { w.threadsErr = errStop }, nil, subjects{journal.Comments, journal.Discussion}},
+		"a comment of others": {func(w *world) {
+			w.discussion.Threads = append(w.discussion.Threads, forge.Thread{Resolution: forge.ThreadUnresolved, Comments: []forge.Comment{{ID: "9", Author: forge.Account{ID: somebody}, Body: "wait"}}})
+		}, subjects{journal.Discussion}, nil},
 		"a comment that is not read": {func(w *world) {
 			w.discussion.Threads, w.discussion.Gaps = w.discussion.Threads[:3], []forge.DiscussionGap{forge.MoreComments}
-		}, nil, subjects{journal.Comments}},
-		"all of them are read, and more are there": {func(w *world) { w.discussion.Gaps = []forge.DiscussionGap{forge.MoreComments} }, nil, nil},
+		}, nil, subjects{journal.Comments, journal.Discussion}},
+		"all of them are read, and more are there": {func(w *world) { w.discussion.Gaps = []forge.DiscussionGap{forge.MoreComments} }, nil, subjects{journal.Discussion}},
 	} {
 		p := newPlace(t)
 		p.tr.after = func(_ int, event string) {

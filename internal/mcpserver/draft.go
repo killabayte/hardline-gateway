@@ -353,10 +353,12 @@ type stepOut struct {
 }
 
 type verificationOut struct {
-	Result   string            `json:"result"`
-	Differs  []journal.Subject `json:"differs"`
-	Missing  []journal.Subject `json:"missing"`
-	Observed *journal.Observed `json:"observed,omitzero"`
+	Result  string            `json:"result"`
+	Differs []journal.Subject `json:"differs"`
+	Missing []journal.Subject `json:"missing"`
+	// Observed are the states of the pull request that were otherwise, in the
+	// order in which they were seen.
+	Observed []journal.Observed `json:"observed,omitzero"`
 }
 
 func previewOf(r *review.Review, preview review.Preview) previewOut {
@@ -388,10 +390,11 @@ func submissionOf(r *review.Review, made review.Submission) submissionOut {
 		})
 	}
 	if made.Live() {
-		out.Verification = &verificationOut{Result: string(journal.VerifiedNot), Differs: []journal.Subject{}, Missing: []journal.Subject{}}
-		if v := made.Verification; v != nil {
-			out.Verification = &verificationOut{Result: string(v.Result), Differs: v.Differs, Missing: v.Missing, Observed: v.Observed}
+		v := made.Unseen()
+		if made.Verification != nil {
+			v = *made.Verification
 		}
+		out.Verification = &verificationOut{Result: string(v.Result), Differs: v.Differs, Missing: v.Missing, Observed: v.Observed}
 	}
 	return out
 }
@@ -402,9 +405,16 @@ func recoveryOf(s journal.Submission) string {
 		return ""
 	}
 	var texts []string
+	failed := s.Stop == journal.StopJournal
+	if failed {
+		// The journal may know more than this process does.
+		texts = append(texts, recoveryJournal)
+	}
 	switch s.Result() {
 	case journal.ResultUncertain:
-		texts = append(texts, recoveryUncertain)
+		if !failed {
+			texts = append(texts, recoveryUncertain)
+		}
 	case journal.ResultPartial:
 		texts = append(texts, recoveryPartial)
 	case journal.ResultRejected, journal.ResultNotAttempted, journal.ResultNotPublished:
@@ -414,9 +424,6 @@ func recoveryOf(s journal.Submission) string {
 		texts = append(texts, recoveryChanged)
 	} else if v == nil || v.Result != journal.VerifiedSame {
 		texts = append(texts, recoveryUnverified)
-	}
-	if s.Stop == journal.StopJournal {
-		texts = append(texts, recoveryJournal)
 	}
 	return strings.Join(texts, " ")
 }

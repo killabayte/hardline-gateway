@@ -41,7 +41,7 @@ func TestChild(t *testing.T) {
 		return
 	}
 	p := &place{world: worldOf(t, dir), dir: filepath.Join(dir, "journal")}
-	p.disk = traced{tr: p.tr}
+	p.disk = traced{tr: p.tr, lasts: true}
 	p.outside = func(step forge.Step) {
 		line, err := json.Marshal(step)
 		if err != nil {

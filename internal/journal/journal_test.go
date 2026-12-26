@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/killabayte/hardline-gateway/internal/forge"
+	"github.com/killabayte/hardline-gateway/internal/privacy"
 )
 
 // quick is a disk that does not wait until anything lasts.
@@ -34,8 +35,8 @@ func header(mode string, change func(*Header)) Header {
 	}}
 	on := forge.ChangeRef{Repo: repo, Change: "7"}
 	h.Plan.Steps = []forge.Step{
-		{Kind: forge.StepComment, On: on, Body: "first \"<&>\u2028\n\u0001"}, {Kind: forge.StepComment, On: on, Body: "second"},
-		{Kind: forge.StepSummary, On: on, Body: "summary"}, {Kind: forge.StepApprove, On: on},
+		{Kind: forge.StepComment, On: on, Body: Published("first \"<&>\u2028\n\u0001", true)}, {Kind: forge.StepComment, On: on, Body: Published("second", true)},
+		{Kind: forge.StepSummary, On: on, Body: Published("summary", true)}, {Kind: forge.StepApprove, On: on},
 	}
 	if change != nil {
 		change(&h)
@@ -110,7 +111,7 @@ func TestASubmissionIsReadAsItWasRecorded(t *testing.T) {
 		t.Errorf("the submission is %+v", kept)
 	}
 	v := kept.Verification
-	if v.Result != VerifiedChanged || !slices.Equal(v.Differs, []Subject{Revisions}) || !slices.Equal(v.Missing, []Subject{Comparison}) || *v.Observed != (Observed{Source: "cccc", Destination: "bbbb", Verdict: forge.VerdictApproved}) {
+	if v.Result != VerifiedChanged || !slices.Equal(v.Differs, []Subject{Revisions}) || !slices.Equal(v.Missing, []Subject{Comparison}) || !slices.Equal(v.Observed, []Observed{{Source: "cccc", Destination: "bbbb", Verdict: forge.VerdictApproved}}) {
 		t.Errorf("the verification is %+v", v)
 	}
 	for path, mode := range map[string]os.FileMode{dir: 0o700, filepath.Dir(dir): 0o700, fileOf(dir): 0o600} {
@@ -345,10 +346,10 @@ func TestADamagedJournal(t *testing.T) {
 		"a verification that is too good":    {swap(live, 5, `"result":"unverified"`, `"result":"verified"`)},
 		"a verification that forgets":        {swap(live, 5, `"result":"unverified","differs":[],"missing":["outcomes"]`, `"result":"verified","differs":[],"missing":[]`)},
 		"a verification of something else":   {swap(live, 5, `"outcomes"`, `"weather"`)},
-		"an observation of nothing":          {swap(live, 5, `"missing":["outcomes"]`, `"missing":["outcomes"],"observed":{"source":"a"}`)},
+		"an observation of nothing":          {swap(live, 5, `"missing":["outcomes"]`, `"missing":["outcomes"],"observed":[{"source":"a"}]`)},
 		"no verification":                    {swap(live, 5, `,"verification":{"result":"unverified","differs":[],"missing":["outcomes"]}`, ``)},
 		"two ends":                           {again(live[0], live[1], live[2], live[3], live[4], live[5], live[5])},
-		"a step after the end":               {again(live[0], live[1], live[2], swap(live, 5, `"stop":"uncertain","verification":{"result":"unverified","differs":[],"missing":["outcomes"]}`, `"stop":"cancelled","verification":{"result":"verified","differs":[],"missing":[]}`)[5], live[3])},
+		"a step after the end":               {again(live[0], live[1], live[2], swap(live, 5, `"stop":"uncertain","verification":{"result":"unverified","differs":[],"missing":["outcomes"]}`, `"stop":"moved","verification":{"result":"changed","differs":["revisions"],"missing":["comparison"]}`)[5], live[3])},
 		"an end of a simulation that stops":  {swap(dry, 1, `"stop":"simulated"`, `"stop":"completed"`)},
 
 		"a finding on a confirmed step":      {swap(live, 6, `"step":2`, `"step":1`)},
@@ -389,6 +390,159 @@ func TestADamagedJournal(t *testing.T) {
 		must(t, os.WriteFile(fileOf(dir), []byte(strings.Join(lines, "\n")+"\n"), 0o600))
 		if _, err := storeIn(dir, quick{}).Read(filepath.Base(fileOf(dir))); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A plan that this release can never have admitted is in no journal, also
+// where its identifier is the right one.
+func TestAPlanThatCannotHaveBeenAdmitted(t *testing.T) {
+	const most = int(^uint(0) >> 1)
+	texts := func(steps ...string) func(*Header) {
+		return func(h *Header) {
+			on := h.Plan.Steps[0].On
+			h.Plan.Steps = nil
+			for _, text := range steps {
+				h.Plan.Steps = append(h.Plan.Steps, forge.Step{Kind: forge.StepComment, On: on, Body: text})
+			}
+		}
+	}
+	x := Published("x", true)
+	eleven := slices.Repeat([]string{x}, 11)
+	for name, tc := range map[string]struct {
+		change func(*Header)
+		good   bool
+	}{
+		"the usual one":                    {func(*Header) {}, true},
+		"an own change":                    {func(h *Header) { h.Author = h.Plan.Actor }, false},
+		"an approval of what was not read": {func(h *Header) { h.Coverage.Complete, h.Coverage.PagesDelivered = false, 0 }, false},
+		"a coverage that denies itself":    {func(h *Header) { h.Plan.Steps = h.Plan.Steps[:1]; h.Coverage.Complete = false }, false},
+		"a coverage that overflows": {func(h *Header) {
+			h.Plan.Steps = h.Plan.Steps[:1]
+			h.Coverage = Coverage{Files: 1, PatchesDelivered: 1, UnreadFiles: most, Pages: 1}
+		}, false},
+		"more delivered than there is": {func(h *Header) {
+			h.Plan.Steps = h.Plan.Steps[:1]
+			h.Coverage = Coverage{Files: 1, PatchesDelivered: 2, Pages: 1}
+		}, false},
+		"a discussion without a page": {func(h *Header) { h.Coverage.Pages, h.Coverage.PagesDelivered = 0, 0 }, false},
+		"a comment with little coverage": {func(h *Header) {
+			h.Plan.Steps = h.Plan.Steps[:1]
+			h.Coverage = Coverage{Files: 1, UnreadFiles: 1, Pages: 1}
+		}, true},
+		"an approval without a summary":       {func(h *Header) { h.Plan.Steps = slices.Delete(h.Plan.Steps, 2, 3) }, false},
+		"an approval of what is approved":     {func(h *Header) { h.Plan.Verdict = forge.VerdictApproved }, false},
+		"an approval in place of a request":   {func(h *Header) { h.Plan.Verdict = forge.VerdictChangesRequested }, false},
+		"a comment on what is approved":       {func(h *Header) { h.Plan.Verdict, h.Plan.Steps = forge.VerdictApproved, h.Plan.Steps[:3] }, true},
+		"an approval that was not granted":    {func(h *Header) { h.Plan.Grants = []string{"comment"} }, false},
+		"a comment that was not granted":      {func(h *Header) { h.Plan.Grants, h.Plan.Steps = []string{"approve"}, h.Plan.Steps[:1] }, false},
+		"ten comments":                        {texts(eleven[:10]...), true},
+		"eleven comments":                     {texts(eleven...), false},
+		"a text without the footer":           {texts("x"), false},
+		"the footer alone":                    {texts(Published("", true)), false},
+		"a text that shows nothing":           {texts(Published(" \n", true)), false},
+		"a text with a NUL":                   {texts(Published("x\x00", true)), false},
+		"the longest text":                    {texts(Published(strings.Repeat("x", MaxText), true)), true},
+		"a text that is longer":               {texts(Published(strings.Repeat("x", MaxText+1), true)), false},
+		"a plain text without disclosure":     {func(h *Header) { texts("x")(h); h.Plan.Disclosure = false }, true},
+		"a text that is long and undisclosed": {func(h *Header) { texts(Published(strings.Repeat("x", MaxText), true))(h); h.Plan.Disclosure = false }, false},
+	} {
+		for _, mode := range []string{Live, DryRun} {
+			h := header(mode, tc.change)
+			dir := filepath.Join(t.TempDir(), "journal")
+			must(t, os.Mkdir(dir, 0o700))
+			// The line as it would be, with the right identifier.
+			line, err := encode(record{Version: version, Seq: 1, At: moment, Submission: idKind + strings.Repeat("0", 32), Kind: kindSubmission, Header: written(h)})
+			must(t, err)
+			must(t, os.WriteFile(filepath.Join(dir, h.Plan.Key().file()), line, 0o600))
+			if _, err := storeIn(dir, quick{}).Read(h.Plan.Key().file()); (err == nil) != tc.good || err != nil && !errors.Is(err, ErrDamaged) {
+				t.Errorf("%s, %s: %v", name, mode, err)
+			}
+		}
+	}
+}
+
+// An end is read only where the steps before it, the reason to stop and the
+// verification can go together.
+func TestAnEndFitsItsSubmission(t *testing.T) {
+	type list = []Subject
+	state := func(source string, verdict forge.Verdict) *forge.State {
+		return &forge.State{Pin: forge.Pin{Source: source, Destination: "bbbb"}, Verdict: verdict}
+	}
+	blind := list{State, Revisions, Author, Verdict, Comparison}
+	two := func(h *Header) { h.Plan.Steps = h.Plan.Steps[:2] }
+	for name, tc := range map[string]struct {
+		change func(*Header)
+		steps  []Step
+		stop   Stop
+		v      Verification
+		good   bool
+	}{
+		"another author, and nothing differs":         {two, []Step{confirmed("1")}, StopAuthor, Seen(nil, nil), false},
+		"another author":                              {two, []Step{confirmed("1")}, StopAuthor, Seen(list{Author}, nil), true},
+		"another verdict, and the author differs":     {two, []Step{confirmed("1")}, StopVerdict, Seen(list{Author}, nil), false},
+		"another verdict":                             {two, []Step{confirmed("1")}, StopVerdict, Seen(list{Verdict}, nil, state("aaaa", forge.VerdictApproved)), true},
+		"another verdict, seen with other revisions":  {two, []Step{confirmed("1")}, StopVerdict, Seen(list{Verdict}, nil, state("cccc", forge.VerdictApproved)), false},
+		"it moved, and nothing differs":               {two, []Step{confirmed("1")}, StopMoved, Seen(nil, list{Comparison}), false},
+		"it moved, and came back otherwise":           {two, []Step{confirmed("1")}, StopMoved, Seen(list{Revisions, Verdict}, nil, state("cccc", forge.VerdictNone), state("aaaa", forge.VerdictApproved)), true},
+		"it was closed, and is open":                  {two, []Step{confirmed("1")}, StopClosed, Seen(nil, nil), false},
+		"it was closed":                               {two, []Step{confirmed("1")}, StopClosed, Seen(list{State}, blind), true},
+		"a discussion before a comment":               {nil, []Step{confirmed("1")}, StopDiscussion, Seen(list{Discussion}, nil), false},
+		"a discussion before the approval":            {nil, []Step{confirmed("1"), confirmed("2"), confirmed("3")}, StopDiscussion, Seen(list{Discussion}, nil), true},
+		"an own comment before the approval":          {nil, []Step{confirmed("1"), confirmed("2"), confirmed("3")}, StopDiscussion, Seen(list{Comments}, nil), true},
+		"a discussion that is the same":               {nil, []Step{confirmed("1"), confirmed("2"), confirmed("3")}, StopDiscussion, Seen(nil, nil), false},
+		"a discussion that nobody asks for":           {two, []Step{confirmed("1"), confirmed("2")}, StopCompleted, Seen(list{Discussion}, nil), false},
+		"comments where none was confirmed":           {two, []Step{{Outcome: Rejected}}, StopRejected, Seen(list{Comments}, nil), false},
+		"it could not be read":                        {two, []Step{confirmed("1")}, StopUnreadable, Seen(nil, blind), true},
+		"it could not be read, and is there again":    {two, []Step{confirmed("1")}, StopUnreadable, Seen(nil, nil), true},
+		"one part of one look is missing":             {two, []Step{confirmed("1")}, StopUnreadable, Seen(nil, list{Author, Comparison}), false},
+		"it was not seen, and it was compared":        {two, []Step{confirmed("1")}, StopUnreadable, Seen(nil, blind[:4]), false},
+		"given up, and verified":                      {two, []Step{confirmed("1")}, StopCancelled, Seen(nil, nil), false},
+		"given up, and something differs":             {two, []Step{confirmed("1")}, StopCancelled, Seen(list{Revisions}, append(list{Comments}, blind...)), false},
+		"given up":                                    {two, []Step{confirmed("1")}, StopCancelled, Seen(nil, append(list{Comments}, blind...)), true},
+		"given up before the step, and verified":      {two, []Step{{Outcome: NotAttempted, Reason: Cancelled}}, StopCancelled, Seen(nil, nil), false},
+		"given up before the step":                    {two, []Step{{Outcome: NotAttempted, Reason: Cancelled}}, StopCancelled, Seen(nil, blind), true},
+		"given up before the step, with a discussion": {nil, []Step{{Outcome: NotAttempted, Reason: Cancelled}}, StopCancelled, Seen(nil, append(list{Discussion}, blind...)), true},
+	} {
+		h := header(Live, tc.change)
+		dir := filepath.Join(t.TempDir(), "journal")
+		c := opened(t, storeIn(dir, quick{}), h)
+		must(t, c.Begin(h))
+		for i, step := range tc.steps {
+			if i > 0 {
+				must(t, c.Intent())
+			}
+			must(t, c.Outcome(step))
+		}
+		if err := c.End(tc.stop, tc.v); (err == nil) != tc.good {
+			t.Errorf("%s: recorded: %v", name, err)
+		}
+		c.Close()
+		// The same as a line that somebody else wrote.
+		if !tc.good {
+			line, err := encode(record{Version: version, Seq: strings.Count(contentOf(t, dir), "\n") + 1, At: moment, Submission: strings.Split(contentOf(t, dir), `"`)[strings.Count(contentOf(t, dir)[:strings.Index(contentOf(t, dir), idKind)], `"`)], Kind: kindEnd, Stop: tc.stop, Verification: &tc.v})
+			must(t, err)
+			must(t, os.WriteFile(fileOf(dir), []byte(contentOf(t, dir)+string(line)), 0o600))
+		}
+		if _, err := storeIn(dir, quick{}).Read(filepath.Base(fileOf(dir))); (err == nil) != tc.good {
+			t.Errorf("%s: read: %v", name, err)
+		}
+	}
+}
+
+// What is written in one piece has one time.
+func TestRecordsOfOnePieceHaveOneTime(t *testing.T) {
+	for _, mode := range []string{Live, DryRun} {
+		lines := usualLines(t, mode)
+		at := lines[1][strings.Index(lines[1], `"at":"`)+6:][:len(moment)]
+		lines[1] = strings.Replace(lines[1], at, "2001-01-01T00:00:00.000Z", 1)
+		dir := filepath.Join(t.TempDir(), "journal")
+		must(t, os.Mkdir(dir, 0o700))
+		for n, good := range map[int]bool{1: true, 2: false} {
+			must(t, os.WriteFile(fileOf(dir), []byte(strings.TrimSuffix(strings.Join(lines[:n], ""), "\n")+"\n"), 0o600))
+			if h, err := storeIn(dir, quick{}).Read(filepath.Base(fileOf(dir))); (err == nil) != good || good && h.Submissions()[0].Result() != ResultNotAttempted {
+				t.Errorf("%s, %d lines: %v", mode, n, err)
+			}
 		}
 	}
 }
@@ -509,6 +663,52 @@ func TestWhatIsMadeToLast(t *testing.T) {
 	}
 	if other := simulate(storeIn(dir, noted{done: &done})); !slices.Equal(other, first) {
 		t.Errorf("another process: %q", other)
+	}
+}
+
+// Where nobody can say whether a directory above can hold a name that does
+// not last yet, nothing is recorded, and the question stays open.
+func TestADirectoryThatCannotBeChecked(t *testing.T) {
+	defer func(was func(string) (bool, error)) { writable = was }(writable)
+	h := header(Live, nil)
+	dir := filepath.Join(t.TempDir(), "hardline", "journal")
+	s := storeIn(dir, quick{})
+	for range 2 {
+		writable = func(string) (bool, error) { return false, syscall.EIO }
+		c := opened(t, s, h)
+		if err := c.Begin(h); !errors.Is(err, ErrUnusable) || contentOf(t, dir) != "" {
+			t.Errorf("Begin = %v, and the journal has %q", err, contentOf(t, dir))
+		}
+		c.Close()
+	}
+	writable = func(string) (bool, error) { return false, nil }
+	c := opened(t, s, h)
+	must(t, c.Begin(h))
+	if can, err := privacy.Writable(filepath.Join(dir, "gone")); can || err == nil {
+		t.Errorf("a directory that is not there: %v, %v", can, err)
+	}
+	if can, err := privacy.Writable(dir); !can || err != nil {
+		t.Errorf("an own directory: %v, %v", can, err)
+	}
+	if os.Getuid() != 0 {
+		if can, err := privacy.Writable("/"); can || err != nil {
+			t.Errorf("the root: %v, %v", can, err)
+		}
+	}
+}
+
+// What the umask takes away from a new directory is not given back by its
+// name. The journal is refused then, or works, and nothing else changes.
+func TestADirectoryUnderAnUmask(t *testing.T) {
+	above := t.TempDir()
+	was := syscall.Umask(0o377)
+	_, err := storeIn(filepath.Join(above, "journal"), quick{}).Open(header(Live, nil).Plan.Key())
+	syscall.Umask(was)
+	if os.Getuid() != 0 && !errors.Is(err, ErrUnusable) {
+		t.Errorf("Open = %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(above, "journal")); err != nil || info.Mode().Perm() != 0o400 {
+		t.Errorf("the directory is %v, %v", info.Mode(), err)
 	}
 }
 
@@ -717,7 +917,7 @@ func TestAFullJournal(t *testing.T) {
 	text := strings.Repeat("x", 4096)
 	large := header(DryRun, func(h *Header) {
 		for i := range 3 {
-			h.Plan.Steps[i].Body = text
+			h.Plan.Steps[i].Body = Published(text, true)
 		}
 	})
 	live := header(Live, func(h *Header) { h.Plan.Steps = h.Plan.Steps[:1] })
@@ -796,7 +996,10 @@ func TestAFullJournal(t *testing.T) {
 func TestTheLargestRecords(t *testing.T) {
 	long := strings.Repeat("&", maxIdentity)
 	state := &forge.State{Pin: forge.Pin{Source: long, Destination: long, Base: long}, Verdict: forge.VerdictChangesRequested}
-	v := Seen(subjects[:6], subjects[6:], state)
+	v := Seen(subjects[:7], subjects[7:], state, &forge.State{Pin: forge.Pin{Source: long, Destination: long, Base: "b"}, Verdict: forge.VerdictChangesRequested})
+	if len(v.Observed) != maxObserved {
+		t.Fatalf("observed %+v", v.Observed)
+	}
 	for _, r := range []record{
 		{Kind: kindIntent, Step: MaxSteps},
 		{Kind: kindOutcome, Step: MaxSteps, Outcome: NotAttempted, RemoteID: long, Reason: InvalidReceipt},
@@ -810,7 +1013,7 @@ func TestTheLargestRecords(t *testing.T) {
 	}
 	// What cannot be written without an escape is left out.
 	state.Pin.Source = "a\"b"
-	if v := Seen([]Subject{Revisions}, nil, state); v.Observed.Source != "" || v.Observed.Destination != long {
+	if v := Seen([]Subject{Revisions}, nil, state); v.Observed[0].Source != "" || v.Observed[0].Destination != long {
 		t.Errorf("observed %+v", v.Observed)
 	}
 }

@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/killabayte/hardline-gateway/internal/forge"
 )
@@ -371,6 +370,8 @@ func (h *History) apply(r record) error {
 			return illegal("an intent follows a step that was not confirmed")
 		case r.Step != s.intents+1 || r.Step > len(s.Steps):
 			return illegal("an intent is not that of the next step")
+		case s.intents == 0 && !at.Equal(s.At):
+			return illegal("the first intent was not recorded with its submission")
 		}
 		s.Steps[s.intents] = Step{Outcome: Unknown, Reason: Unrecorded}
 		s.intents, s.waiting = s.intents+1, true
@@ -391,6 +392,9 @@ func (h *History) apply(r record) error {
 	case kindEnd:
 		if !underWay || s.waiting {
 			return illegal("an end stands where none can")
+		}
+		if !s.Live() && !at.Equal(s.At) {
+			return illegal("the end of a simulation was not recorded with it")
 		}
 		if err := s.checkEnd(r); err != nil {
 			return err
@@ -476,14 +480,19 @@ func (s Submission) checkEnd(r record) error {
 	if !slices.Contains(want, r.Stop) {
 		return bad
 	}
-	_, unresolved := s.Unresolved()
-	return r.Verification.check(unresolved)
+	if !s.explains(r.Stop, *r.Verification) {
+		return illegal("a verification does not fit the end of its submission")
+	}
+	return nil
 }
 
-// MaxSteps is how many steps a plan has at most.
-const MaxSteps = 11
+// Approves reports whether the plan has an approval.
+func (p Plan) Approves() bool {
+	return slices.ContainsFunc(p.Steps, func(step forge.Step) bool { return step.Kind == forge.StepApprove })
+}
 
-// check says whether a submission can begin with the header.
+// check says whether a submission can begin with the header: whether this
+// release could have admitted its plan under some configuration.
 func (h Header) check() error {
 	bad := illegal("its plan is none that Hardline makes")
 	p := h.Plan
@@ -492,7 +501,7 @@ func (h Header) check() error {
 			return bad
 		}
 	}
-	if !validVerdict(p.Verdict) || p.Mode != DryRun && p.Mode != Live || len(p.Steps) == 0 || len(p.Steps) > MaxSteps {
+	if !validVerdict(p.Verdict) || p.Mode != DryRun && p.Mode != Live || len(p.Steps) == 0 || h.Author == p.Actor {
 		return bad
 	}
 	if !slices.Equal(p.Grants, slices.Compact(Sorted(p.Grants))) || slices.Contains(p.Grants, "") {
@@ -500,15 +509,23 @@ func (h Header) check() error {
 	}
 	// The comments, at most one summary, at most one approval.
 	order := map[forge.StepKind]int{forge.StepComment: 1, forge.StepSummary: 2, forge.StepApprove: 3}
-	last := 0
+	last, comments, summary := 0, 0, false
 	for _, step := range p.Steps {
 		place := order[step.Kind]
 		if place == 0 || place < last || place == last && step.Kind != forge.StepComment {
 			return bad
 		}
-		if (step.Body == "") != (step.Kind == forge.StepApprove) || !utf8.ValidString(step.Body) {
-			return bad
+		if step.Kind == forge.StepApprove {
+			if step.Body != "" || !summary || p.Verdict != forge.VerdictNone || !h.Coverage.Complete || !slices.Contains(p.Grants, GrantApprove) {
+				return bad
+			}
+		} else {
+			comments++
+			if !published(step.Body, p.Disclosure) || comments > MaxComments || !slices.Contains(p.Grants, GrantComment) {
+				return bad
+			}
 		}
+		summary = summary || step.Kind == forge.StepSummary
 		if step.On != (forge.ChangeRef{Repo: p.Pin.Repo, Change: p.Pin.Change}) {
 			return bad
 		}
@@ -520,8 +537,9 @@ func (h Header) check() error {
 			return bad
 		}
 	}
-	if c.PagesDelivered > c.Pages || c.PatchesDelivered+c.UnreadFiles > c.Files || c.FilesWithGaps > c.Files ||
-		c.Complete && (c.FilesWithGaps > 0 || c.PatchesDelivered != c.Files || !c.DiscussionCaptured || c.PagesDelivered != c.Pages) {
+	// A discussion without a comment has a page as well.
+	if c.Pages == 0 || c.PagesDelivered > c.Pages || c.PatchesDelivered > c.Files || c.UnreadFiles > c.Files-c.PatchesDelivered || c.FilesWithGaps > c.Files ||
+		c.Complete != (c.FilesWithGaps == 0 && c.PatchesDelivered == c.Files && c.DiscussionCaptured && c.PagesDelivered == c.Pages) {
 		return bad
 	}
 	return nil

@@ -172,7 +172,7 @@ The list of files is not divided. Two rules hold for it, each with a diagnostic 
 
 One capture runs at a time: a second `open_review` waits, and the open reviews stay readable meanwhile. No tool closes a review: it ends with its process.
 
-**Stopping.** When the server is told to stop, every call that is under way is given up with it, whatever the client does: nothing more is asked of the forge, a capture that waits for its turn does not begin, the cutting of pages stops, and no review is opened. The SDK would let such calls run to their end and wait for them. A caller that gives up its own call is treated the same. One thing is waited for, also when the client is gone: the answer to a step of a publication that was sent already, for at most 30 seconds. Then it is recorded, for as long as the disk takes, nothing more is sent, and the server ends.
+**Stopping.** When the server is told to stop, every call that is under way is given up with it, whatever the client does: nothing more is asked of the forge, a capture that waits for its turn does not begin, the cutting of pages stops, and no review is opened. The SDK would let such calls run to their end and wait for them. A caller that gives up its own call is treated the same. One thing is waited for, also when the client is gone: the answer to a step of a publication that was sent already. An adapter is given 30 seconds for a step and has to keep to that. Then the outcome is recorded, for as long as the disk takes, nothing more is sent, and the server ends.
 
 **The account.** Starting the server and listing its tools read no token and send nothing. The first `open_review` that passes the local checks, which are the alias, the bindings and the form of the change identifier, reads the token and asks the forge whose it is. A token of the bound account is kept, with its connection, for the life of the process. A token of another account refuses every later `open_review` until the server is started again. A check that failed for another reason is not remembered and not repeated within the call. Reading pages, drafting and previewing never touch the token or the forge. A submission uses the connection that was verified. The server goes by the configuration that it read when it started, and reads the file again only to check, before a submission, that it still says the same. After `hardline auth` has bound an account or a repository, the server has to be started again, and the diagnostic for an unbound one says so.
 
@@ -400,12 +400,12 @@ In dry-run the simulation is recorded then, and every step comes back as `simula
 1. For an approval, the discussion is read again. It has to be whole, and what the captured one said. The comments that this submission has published are taken out of it, each by its identity: each has to be there once, at the first place of a thread of its own, by the account, on no line, not deleted, not pending and with the text that was sent. An answer to one of them is something new, and so is any other comment.
 2. The pull request is read again. It has to be open, with the same pin, author and verdict.
 3. The intent is recorded and made to last. The first one goes to the journal together with the plan, in one piece, so that a failure before it means that nothing was sent and the review can still be submitted.
-4. The step is sent, once. A caller that gave up before this moment sends nothing more. One that gives up later is still answered with what became of the submission.
+4. The step is sent, once. A caller that gave up before this moment sends nothing more. One that gives up later does not end what was sent: the call runs to its result, and that is recorded. Whether the caller still gets this answer is up to the protocol, which drops the answer to a cancelled request. The same plan gives it again.
 5. The outcome is recorded. `confirmed` needs a receipt that says that the step took effect, with an identity for a comment that no other comment of the journal has, and without one for a verdict. `rejected` needs a receipt that says that it definitely did not. Any error and any other receipt is `unknown`.
 
 What does not hold, a step that is not confirmed and a journal that fails end the submission, and nothing more is sent.
 
-**The verification.** After a submission that sent something the pull request, the comparison and the comments are read once more, unless the caller has given up. The result is `verified`, `changed` or `unverified`, with the subjects that differ, those that were not seen, and the revisions and the verdict that were observed. The subjects are `state`, `revisions`, `author`, `verdict`, `comparison`, `comments` and `outcomes`. What was found to differ once stays in the result, also where a later look does not show it. An unknown step makes it `unverified` at best. The verification changes no outcome.
+**The verification.** After a submission that sent something the pull request, the comparison and the comments are read once more, and for a plan with an approval the whole discussion, unless the caller has given up. The result is `verified`, `changed` or `unverified`, with the subjects that differ, those that were not seen, and the revisions and the verdict each time that they were observed to be otherwise. The subjects are `state`, `revisions`, `author`, `verdict`, `comparison`, `comments` for those of this submission, `discussion` for what others say, and `outcomes`. What was found to differ once stays in the result with what was observed then, also where a later look does not show it. `discussion` is looked at only for a plan with an approval. An unknown step makes it `unverified` at best. The verification changes no outcome.
 
 **The result.** Besides the outcomes, a submission has one result and one reason why it stopped. Both follow from the records.
 
@@ -423,13 +423,13 @@ What does not hold, a step that is not confirmed and a journal that fails end th
 
 **The place.** `hardline/journal` in the configuration directory of the user, whatever `--config` says. Two configurations of one user, two names for one repository and any number of MCP clients share it. There is one file for each account, repository and change, named by a digest of these, and nothing falls back to another place. The guarantee holds for the processes that share this directory on a local file system. Another user, another machine or a changed `HOME` or `XDG_CONFIG_HOME` has a journal of its own and does not know of this one.
 
-**Private.** The directory and the files belong to the user and are open to nobody else. A link, another kind of file, a second name of a file, another owner, a wider mode and an access control list are refused, on what was opened. Hardline repairs none of them.
+**Private.** The directory and the files belong to the user and are open to nobody else. A link, another kind of file, a second name of a file, another owner and a wider mode are refused, on what was opened. So is an access control list on macOS. On Linux a list that gives anybody else anything shows in the mode, and is refused by that. Hardline repairs none of them. The directories above may be links and are not checked.
 
 **What is in it.** One JSON object on each line: the submission with its plan and first intent, an intent or an outcome for a step, the end with its verification, and a finding of the owner. A submission holds the identifiers, the account, the pin, the mode, the grants, the names of the branches, the author, the coverage as numbers, and the texts as they were, or would be, published. That is so for a simulation too: **the texts of a dry-run are kept after the process has ended.** There is no patch, no comment of others, no handle of a review and no token.
 
-**Lasting.** An intent and an outcome count once they were synchronized, on macOS with the full synchronization of the drive, and so do the directories when a journal is made or found. This is as good as the storage keeps what it says it has written. After a write that fails nothing more is written or sent by that submission, since the file may hold any part of it.
+**Lasting.** An intent and an outcome count once the system reports them as synchronized, and so do the directories when a journal is made or found. Where it cannot be established that a directory was, nothing is sent. On macOS this asks the drive to write through, and is an ordinary `fsync` on a volume that does not support that. It is as good as the storage keeps what it says it has written, and has not been tested with a power failure. After a write that fails nothing more is written or sent by that submission, since the file may hold any part of it.
 
-**Reading.** Every reader takes the whole file through the same rules, which know the order of the records, the form of every member and the digest of the plan. The one thing that is dropped is a last line without its end, which a process leaves that ended in the middle of a write. Anything else that does not fit makes the journal damaged: nothing is submitted for that change, and nothing is repaired.
+**Reading.** Every reader takes the whole file through the same rules, which know the order of the records, the form of every member, the digest of the plan, what this release can have admitted at all, and which end fits which steps and which verification. The one thing that is dropped is a last line without its end, which a process leaves that ended in the middle of a write. Anything else that does not fit makes the journal damaged: nothing is submitted for that change, and nothing is repaired.
 
 **One at a time.** A submission has its journal alone from its first look to its end, `reconcile` has it while the owner decides, and `log` shares it with other readers while it reads. Nobody waits: whoever comes meanwhile is told that it is in use.
 
@@ -439,13 +439,16 @@ What does not hold, a step that is not confirmed and a journal that fails end th
 
 ### Recovery
 
-`hardline log` shows every submission with the command for a step that is unresolved. The owner looks at the pull request at the forge and runs that command:
+`hardline log` shows every submission, and for a step that is unresolved two commands. The owner looks at the pull request at the forge and runs the one that says what they found:
 
 ```sh
-hardline reconcile SUBMISSION --step N --outcome published|not-published
+# It took effect:
+hardline reconcile SUBMISSION --step N --outcome published
+# You established that it did not:
+hardline reconcile SUBMISSION --step N --outcome not-published
 ```
 
-It shows the account, the repository, the change, its revisions, the step and its text, and takes a typed `yes` at a terminal and nothing else. It asks the forge nothing. The outcome stays `unknown` in the history, with the finding beside it, and a finding is recorded once.
+The command reads every journal first, and records nothing where one cannot be read or two have the submission. It shows the account, the repository, the change, its revisions, the step and its text, and takes a typed `yes` at a terminal and nothing else. It asks the forge nothing. The outcome stays `unknown` in the history, with the finding beside it, and a finding is recorded once.
 
 That a comment or an approval is not to be seen is no proof that it was not published. A request without an answer may still take effect, a comment may have been deleted and an approval withdrawn since. Where it cannot be established the step is left as it is, and nothing is submitted for the change.
 

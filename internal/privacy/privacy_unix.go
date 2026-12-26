@@ -109,8 +109,15 @@ func Release(f *os.File) {
 }
 
 // Writable reports whether the current user can change what is in the
-// directory at path.
-func Writable(path string) bool {
+// directory at path. An error means that this is not known.
+func Writable(path string) (bool, error) {
 	const write = 2 // W_OK of access(2)
-	return syscall.Access(path, write) == nil
+	switch err := syscall.Access(path, write); {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EPERM), errors.Is(err, syscall.EROFS):
+		return false, nil
+	default:
+		return false, err
+	}
 }

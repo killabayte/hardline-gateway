@@ -20,7 +20,7 @@ func Directory(*os.File, int) string { return unchecked + " on this operating sy
 
 func Names(*os.File) (uint64, error)    { return 0, errUnsupported }
 func Lock(*os.File, bool) (bool, error) { return false, errUnsupported }
-func Writable(string) bool              { return false }
+func Writable(string) (bool, error)     { return false, errUnsupported }
 
 // Release closes the file.
 func Release(f *os.File) { f.Close() }

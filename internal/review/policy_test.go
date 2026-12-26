@@ -36,6 +36,8 @@ func TestThePolicyStandsAtTheSubmissionToo(t *testing.T) {
 		Files:     []*File{{ID: "file_1", pages: make([]Page, 1), read: make([]bool, 1)}},
 		terms:     Terms{Provider: "p", Actor: "{1}", Alias: "trial", Repo: repo, Mode: ModeDryRun, Grants: []string{"comment", "approve"}},
 		draft:     forge.Draft{Summary: "s", Decision: forge.Approve},
+		talk:      make([][]Comment, 1),
+		talkRead:  make([]bool, 1),
 		talkPrint: discussionPrint(forge.ThreadSet{}),
 	}
 	place := filepath.Join(t.TempDir(), "journal")
