@@ -8,6 +8,10 @@ import (
 )
 
 const (
+	// MaxDiscussion is how many comments a discussion has at most that
+	// Threads returns whole.
+	MaxDiscussion = commentsPage
+
 	// commentsPage is how many comments one page of a discussion holds at
 	// most, which is the most that Bitbucket gives on one, and commentsQuery
 	// the one query that asks for such a page.

@@ -293,11 +293,12 @@ func startVersion(t *testing.T, st *stand, cfg *config.Config, random io.Reader,
 	}
 	s := &session{t: t, stand: st, wire: &lockedBuffer{}, journals: filepath.Join(t.TempDir(), "journal")}
 	server, err := mcpserver.NewWith(context.Background(), mcpserver.Options{
-		Version:     version,
-		Config:      cfg,
-		ValidChange: bitbucket.ValidChange,
-		Plan:        bitbucket.Plan,
-		Journal:     journal.New(func() (string, error) { return s.journals, nil }, &counting{}, time.Now),
+		Version:       version,
+		Config:        cfg,
+		ValidChange:   bitbucket.ValidChange,
+		MaxDiscussion: bitbucket.MaxDiscussion,
+		Plan:          bitbucket.Plan,
+		Journal:       journal.New(func() (string, error) { return s.journals, nil }, &counting{}, time.Now),
 		Connect: func(ctx context.Context) (mcpserver.Forge, error) {
 			s.connects.Add(1)
 			if s.connect != nil {

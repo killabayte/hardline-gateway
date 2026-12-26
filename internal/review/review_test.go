@@ -39,7 +39,7 @@ func (c *counting) Read(p []byte) (int, error) {
 // its answer.
 func small() review.Limits {
 	return review.Limits{
-		Reviews: 3, Content: 1 << 20, Files: 4, Talk: 5, PatchPage: 16, ThreadPage: 40, Body: 20, Title: 8, Description: 12, Name: 6,
+		Reviews: 3, Content: 1 << 20, Files: 4, Talk: 5, Comments: 50, PatchPage: 16, ThreadPage: 40, Body: 20, Title: 8, Description: 12, Name: 6,
 		PatchFits: func(string) bool { return true }, ThreadsFit: func([]review.Comment) bool { return true },
 	}
 }

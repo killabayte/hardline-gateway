@@ -92,7 +92,7 @@ func gatewayFor(t *testing.T, life context.Context, checked chan<- struct{}, con
 		}
 		return true
 	}
-	g, err := newGateway(life, Options{Version: "test", Config: boundConfig(t), ValidChange: valid, Plan: bitbucket.Plan, Connect: connect, Journal: journalIn(t.TempDir())}, rand.Reader)
+	g, err := newGateway(life, Options{Version: "test", Config: boundConfig(t), ValidChange: valid, MaxDiscussion: bitbucket.MaxDiscussion, Plan: bitbucket.Plan, Connect: connect, Journal: journalIn(t.TempDir())}, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

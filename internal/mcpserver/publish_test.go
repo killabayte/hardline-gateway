@@ -114,11 +114,11 @@ func publishing(t *testing.T, r *recording) (Options, string) {
 	}
 	dir := t.TempDir()
 	return Options{
-		Version: "test", Config: cfg, ValidChange: func(string) bool { return true }, Plan: bitbucket.Plan, Journal: journalIn(dir),
+		Version: "test", Config: cfg, ValidChange: func(string) bool { return true }, MaxDiscussion: bitbucket.MaxDiscussion, Plan: bitbucket.Plan, Journal: journalIn(dir),
 		Connect: func(context.Context) (Forge, error) { return r, nil },
-		Publish: func(account Forge, repo forge.Repo) (review.Publisher, error) {
-			if account != Forge(r) || repo.ID != testRepo {
-				t.Errorf("it publishes with %v on %v", account, repo)
+		Publish: func(account Forge, repo forge.Repo, actor string) (review.Publisher, error) {
+			if account != Forge(r) || repo.ID != testRepo || actor != testActor {
+				t.Errorf("it publishes with %v on %v as %s", account, repo, actor)
 			}
 			return r, nil
 		},
@@ -433,11 +433,25 @@ func TestTheServerWaitsForAStepThatWasSent(t *testing.T) {
 
 // The width that a plan has for the journal is the room that its preview
 // takes in an answer, but for a number that is the same for every plan. So
-// what the journal takes for a plan of this release is what set_draft takes.
+// an answer has room for the preview of every plan that the journal takes,
+// whatever stands against it, and set_draft goes by the very same rule.
 func TestTheWidthOfAPlanIsThatOfItsPreview(t *testing.T) {
 	g, _ := publisherOf(t, &recording{})
 	id, _ := reviewOf(t, g)
 	r, _ := g.store.Review(id)
+	// What takes the most room of all that can stand against a draft at once:
+	// nothing_to_submit stands alone, and of two more pairs one can.
+	widest := slices.DeleteFunc(review.Objections(), func(o review.Objection) bool {
+		return o == review.NothingToSubmit || o == review.OwnChange || o == review.AlreadyApproved
+	})
+	if len(widest) != len(review.Objections())-3 || len(review.OwnChange) > len(review.AuthorNotKnown) || len(review.AlreadyApproved) > len(review.WithdrawalRequired) {
+		t.Errorf("the widest objections are not %v", widest)
+	}
+	// The journals that there are were written by this number.
+	if journal.MaxWidth < 43474 {
+		t.Errorf("a plan may be %d wide, and could be wider before", journal.MaxWidth)
+	}
+	around := 0
 	texts := []string{"x", `"\\"`, "\x01\n\t\x7f", "\u2028<&>", "яß漢🙂"}
 	for _, base := range []string{"", strings.Repeat("e", 40)} {
 		for _, branch := range append(texts, strings.Repeat(`a"`, 500)) {
@@ -445,14 +459,22 @@ func TestTheWidthOfAPlanIsThatOfItsPreview(t *testing.T) {
 				r.Pin.SourceBranch, r.Pin.TargetBranch, r.Pin.Base = branch, "m"+branch, base
 				terms := r.Terms()
 				h := journal.Header{Alias: terms.Alias, Plan: journal.Plan{Actor: r.Actor, Pin: r.Pin, Verdict: r.Verdict, Mode: terms.Mode, Steps: steps}}
-				out := previewOf(r, review.Preview{Steps: steps, Objections: review.Objections(), PlanID: strings.Repeat("f", review.PlanWidth)})
+				out := previewOf(r, review.Preview{Steps: steps, Objections: widest, PlanID: strings.Repeat("f", review.PlanWidth)})
 				out.Coverage = widestCoverage
 				_, size, err := result(out)
-				if err != nil || size-h.Width() != ownLimit-journal.MaxWidth || r.Fits(steps) != (size <= ownLimit) {
-					t.Errorf("%d steps on %.20q: %d bytes for a width of %d, which leaves %d and not %d (%v)", len(steps), branch, size, h.Width(), ownLimit-size+h.Width(), journal.MaxWidth, err)
+				if around == 0 {
+					around = size - h.Width()
+				}
+				if err != nil || size-h.Width() != around || r.Fits(steps) != h.Fits() || h.Fits() && size > ownLimit {
+					t.Errorf("%d steps on %.20q: %d bytes for a width of %d, which is %d more and not %d (%v)", len(steps), branch, size, h.Width(), size-h.Width(), around, err)
 				}
 			}
 		}
+	}
+	if spare := ownLimit - around - journal.MaxWidth; spare < 0 {
+		t.Errorf("the widest preview is %d bytes longer than an answer", -spare)
+	} else {
+		t.Logf("%d bytes to spare", spare)
 	}
 	h := journal.Header{Plan: journal.Plan{Pin: forge.Pin{SourceBranch: "\xff"}}}
 	if h.Fits() {

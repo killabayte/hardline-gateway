@@ -121,7 +121,7 @@ New review operations arrive as typed parts of the draft. There will not be one 
 
 ### What is implemented now
 
-The table and the list above are the contract of the release. The six tools of the MVP exist. Three read a review: `open_review`, `read_patch` and `list_threads`. Three prepare what is said of it: `set_draft`, `show_draft` and `submit_review`. A submission in dry-run is simulated and recorded. The protocol of a publication is implemented and proved against a recording forge in tests. Nothing can be published yet: the executable has nothing that publishes, and the transport sends no request but a GET without a body.
+The table and the list above are the contract of the release. The six tools of the MVP exist. Three read a review: `open_review`, `read_patch` and `list_threads`. Three prepare what is said of it: `set_draft`, `show_draft` and `submit_review`. A submission in dry-run is simulated and recorded. For a repository in live mode it is published on Bitbucket Cloud: general comments, the summary among them, and an approval. That is tested against a local stand-in that answers in the documented form, and was not tried at the live provider. [What publishing assumes](RESEARCH.md#what-publishing-assumes) says what follows from that.
 
 | Part of the contract | Now | Supplied by |
 | --- | --- | --- |
@@ -137,7 +137,7 @@ The table and the list above are the contract of the release. The six tools of t
 | `set_draft`: the four other decisions | Refused by name | Issue #10 and later |
 | `show_draft`: effects with their rendered text, destination, actor, expected verdict, mode, policy, coverage, `plan_id` | Yes | |
 | `submit_review` in dry-run | Yes, recorded in the journal | |
-| `submit_review` in live mode | Refused | The writes of Bitbucket: issue #8 |
+| `submit_review` in live mode | Yes: comments, a summary and an approval | |
 
 **Arguments.** Every argument is a string, but for the `comments` of `set_draft`: a list of objects with the one member `body`. A call with a member that the tool does not take, a member twice, a null or another type, at whatever level, is refused with one fixed sentence that repeats nothing of the call. What a later release will take is refused by a sentence of its own. An omitted `cursor` asks for the first page. An empty one is no cursor.
 
@@ -324,6 +324,7 @@ One evaluation decides whether a draft may be submitted. `show_draft` makes it, 
 | `withdrawal_required` | There is an approval, and the account has asked for changes. |
 | `summary_required` | There is an approval without a summary. |
 | `incomplete_coverage` | There is an approval, and `coverage_complete` is false. |
+| `discussion_too_long` | There is an approval, and the captured comments and those of the draft, the summary included, are more than the 100 that the forge gives whole. Answers and deleted comments count. The discussion could not be checked before the approval. |
 
 An existing verdict and incomplete coverage do not stand against a draft that keeps the verdict. The preview shows both. A repository that grants `approve` and not `comment` permits no approval, since an approval needs a summary. `open_review` returns the configured grants as `allowed`: a grant alone does not say that this release can carry the action out.
 
@@ -398,7 +399,7 @@ In dry-run the simulation is recorded then, and every step comes back as `simula
 
 **The publication.** For each step, in the order of the plan:
 
-1. For an approval, the discussion is read again. It has to be whole, and what the captured one said. The comments that this submission has published are taken out of it, each by its identity: each has to be there once, at the first place of a thread of its own, by the account, on no line, not deleted, not pending and with the text that was sent. An answer to one of them is something new, and so is any other comment.
+1. For an approval, the discussion is read again. It has to be whole, and what the captured one said. A forge may show a comment a moment after it has confirmed it. So where a comment of this submission is not there yet, and that is all that is wrong, the discussion is read again after a second: three times in all, within three seconds from the beginning of the first, and once in a submission. A discussion that says anything else, that has a gap, that could not be read or that has lost a comment again is not read another time. When the time is over, what is missing is missing, and the approval is not sent. The comments that this submission has published are taken out of it, each by its identity: each has to be there once, at the first place of a thread of its own, by the account, on no line, not deleted, not pending and with the text that was sent. An answer to one of them is something new, and so is any other comment.
 2. The pull request is read again. It has to be open, with the same pin, author and verdict.
 3. The intent is recorded and made to last. The first one goes to the journal together with the plan, in one piece, so that a failure before it means that nothing was sent and the review can still be submitted.
 4. The step is sent, once. A caller that gave up before this moment sends nothing more. One that gives up later does not end what was sent: the call runs to its result, and that is recorded. Whether the caller still gets this answer is up to the protocol, which drops the answer to a cancelled request. The same plan gives it again.
@@ -406,7 +407,18 @@ In dry-run the simulation is recorded then, and every step comes back as `simula
 
 What does not hold, a step that is not confirmed and a journal that fails end the submission, and nothing more is sent.
 
-**The verification.** After a submission that sent something the pull request, the comparison and the comments are read once more, and for a plan with an approval the whole discussion, unless the caller has given up. The result is `verified`, `changed` or `unverified`, with the subjects that differ, those that were not seen, and the revisions and the verdict each time that they were observed to be otherwise. The subjects are `state`, `revisions`, `author`, `verdict`, `comparison`, `comments` for those of this submission, `discussion` for what others say, and `outcomes`. What was found to differ once stays in the result with what was observed then, also where a later look does not show it. `discussion` is looked at only for a plan with an approval. An unknown step makes it `unverified` at best. The verification changes no outcome.
+**The two writes of Bitbucket Cloud.** What publishes is made with the credential that was shown to be of the account, for the one repository, when a repository in live mode is submitted. It refuses a step on another change than that of the pin, on another repository, of another kind, a comment without a text and an approval with one. A comment and a summary are the same request.
+
+| Step | Request | Took effect | Definitely refused |
+| --- | --- | --- | --- |
+| A comment, a summary | `POST pullrequests/{id}/comments` with `{"content":{"raw":TEXT}}`, the text of the preview word for word | `201` with a general comment by the account, not pending and not deleted, on this pull request where it names one, with exactly that text | `403`, `404` |
+| An approval | `POST pullrequests/{id}/approve` without a body | `200` with the account as a participant, `approved` and in the state `approved` | `401`, `404` |
+
+Every other answer, and none, leaves the step `unknown`: another status, also one of success, an answer that does not show what was asked for, a text that comes back changed, a time limit, and a connection that fails at whatever moment. The refusals are those that the API description documents for that request and no others, so a `403` to an approval is `unknown`. To say wrongly that a write was refused would let the next plan publish it twice.
+
+A request is sent once. It has a connection of its own, and nothing by which the HTTP library could send it again: no way to get its body a second time, no idempotency key, no redirect.
+
+**The verification.** After a submission that sent something the pull request, the comparison and the comments are read once more, and for a plan with an approval the whole discussion, unless the caller has given up. Where the submission has not waited yet for a comment to be shown, this look does, in the same way. The result is `verified`, `changed` or `unverified`, with the subjects that differ, those that were not seen, and the revisions and the verdict each time that they were observed to be otherwise. The subjects are `state`, `revisions`, `author`, `verdict`, `comparison`, `comments` for those of this submission, `discussion` for what others say, and `outcomes`. What was found to differ once stays in the result with what was observed then, also where a later look does not show it. `discussion` is looked at only for a plan with an approval. An unknown step makes it `unverified` at best. The verification changes no outcome.
 
 **The result.** Besides the outcomes, a submission has one result and one reason why it stopped. Both follow from the records.
 
@@ -437,7 +449,7 @@ What does not hold, a step that is not confirmed and a journal that fails end th
 * The texts keep the rules of a draft, and the preview of the plan fits an answer.
 * The numbers of the coverage agree with each other. They keep to the 200 files and the 1000 pages of the discussion, and the answer that opened the review has room for that many files with everything else at its least: paths of one byte, the shortest gap that a file with or without a patch can have, no title and no description.
 
-A record does not show the paths, the titles, the patches and the discussion of a review, and the journal does not know the forms that belong to the provider, such as those of a change or a revision. So it does not say that a review like this was open.
+A record does not show the paths, the titles, the patches and the discussion of a review, and the journal does not know the forms that belong to the provider, such as those of a change or a revision. So it does not say that a review like this was open. The number of the captured comments is not in a record either, and `discussion_too_long` is not checked there.
 
 An end has to be one that a publication can have: there are two looks at the change at most, the one that ended the submission and the last one, and the reason to stop, the subjects and the observed states have to come from them. The one thing that is dropped is a last line without its end, which a process leaves that ended in the middle of a write. Anything else that does not fit makes the journal damaged: nothing is submitted for that change, and nothing is repaired.
 
@@ -483,7 +495,8 @@ A repeated plan is recognized as a whole. Hardline does not look for a single co
 * The authenticated account and each configured repository are bound by their stable remote identities. The bindings are resolved during setup and verified before publication. The configured identity governs reads as well: a renamed or reassigned `workspace/repository` name never causes another repository's code to be delivered to an agent.
 * The transport has a fixed HTTPS origin and typed request paths. It validates the method, destination, repository and the operation's body. It uses no proxy, whatever the environment says.
 * A write never follows a redirect. Capture follows neither a redirect nor a pagination link: every request goes to an address that Hardline built itself. Where a later read follows one, it is validated against the same origin, the same repository and the permitted endpoint shapes before a new request goes out.
-* A client is made for one configured repository. It can ask for the pull requests, commits, branches and comparisons of that repository, and for the first page of the comments of one of its pull requests, and for nothing of another repository.
+* A client is made for one configured repository. It sends no request but a GET without a body. It can ask for the pull requests, commits, branches and comparisons of that repository, and for the first page of the comments of one of its pull requests, and for nothing of another repository.
+* What publishes is another client with a check of its own, made for one repository in live mode. It sends two requests, both by the identity of the repository and without a query: a comment on a pull request and its approval. There is no way in the program to send a merge, a decline, a request for changes, a deletion or an edit.
 * Provider URLs, paths, descriptions, source code and comments are untrusted input.
 * Diagnostic output is redacted.
 
@@ -550,7 +563,7 @@ type QueueSource interface {
 | `Receipt` | Confirmed effects, remote identifiers, observed state and the outcome class. |
 
 * `Compare` and `Threads` own the provider's pagination. The core receives explicit coverage and pages the captured content to the agent on its own terms. In this release `Compare` reads a single page and refuses a longer list.
-* The types are filled as the issues need them. `State` holds the pin, the author, what the change says of itself and the verdict of the one account that it is read for. `Comparison` holds the listed files with their patches and gaps. `Step` holds one effect: its kind, the change and the text. `Receipt` says that the step took effect, with the identity of a comment, or that it definitely did not; an adapter that cannot tell returns an error. The core asks for `Send` with an interface of its own, which only a recording forge of the tests implements. The one of Bitbucket comes with issue #8, `File` later.
+* The types are filled as the issues need them. `State` holds the pin, the author, what the change says of itself and the verdict of the one account that it is read for. `Comparison` holds the listed files with their patches and gaps. `Step` holds one effect: its kind, the change and the text. `Receipt` says that the step took effect, with the identity of a comment, or that it definitely did not; an adapter that cannot tell returns an error. The core asks for `Send` with an interface of its own, apart from what reads. `File` comes later.
 * `Plan` does no network or filesystem I/O. It returns steps for all requested effects or refuses with a typed reason. `Send` executes exactly one step. Neither accepts an arbitrary HTTP request.
 * The adapter implements `File` from the start and returns a typed unsupported-operation error until source context is implemented in issue 12. It implements the optional `QueueSource` interface when queue discovery is added in issue 13.
 * The core deals in repositories, proposed changes, revisions and patches. It has no Git-specific revision algorithm, and the first release needs no local checkout. An adapter may use one internally later.

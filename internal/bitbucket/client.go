@@ -1,9 +1,10 @@
 // Package bitbucket is the Bitbucket Cloud adapter.
 //
 // Its transport reaches one origin, https://api.bitbucket.org, and sends
-// only the requests that this package defines. Nothing a caller, the
-// configuration, the environment or a response says can name another
-// destination: no function here takes a URL or a path.
+// only the requests that this package defines: a [Client] those that read,
+// and a [Publisher] the two that write. Nothing a caller, the configuration,
+// the environment or a response says can name another destination: no
+// function here takes a URL or a path.
 package bitbucket
 
 import (
@@ -90,12 +91,18 @@ func New(token credential.Secret, version string, network Network) *Client {
 // of no other: the repository that the owner configured, with the identity
 // that was bound. Its requests go through the same connection settings.
 func (c *Client) Scoped(repo forge.Repo) (*Client, error) {
-	workspace, slug, ok := strings.Cut(repo.Name, "/")
-	if !ok || !validPart(workspace) || !validPart(slug) || !identity.MatchString(repo.ID) || repo.ID != strings.ToLower(repo.ID) {
+	if !validRepo(repo) {
 		return nil, &Error{Kind: Destination}
 	}
 	inner := c.transport.(guard).next
 	return &Client{transport: guard{next: inner, repo: &repo}, token: c.token, agent: c.agent, repo: &repo}, nil
+}
+
+// validRepo reports whether the repository has a name by the rule and an
+// identity in the one spelling that is used here.
+func validRepo(repo forge.Repo) bool {
+	workspace, slug, ok := strings.Cut(repo.Name, "/")
+	return ok && validPart(workspace) && validPart(slug) && identity.MatchString(repo.ID) && repo.ID == strings.ToLower(repo.ID)
 }
 
 // The paths of the permitted requests.
@@ -136,9 +143,18 @@ func (g guard) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func permitted(req *http.Request, repo *forge.Repo) bool {
 	u := req.URL
-	if req.Method != http.MethodGet || req.Body != nil && req.Body != http.NoBody {
+	if req.Method != http.MethodGet || req.Body != nil && req.Body != http.NoBody || !atOrigin(req) {
 		return false
 	}
+	if u.RawQuery == "" && (viewerPath.MatchString(u.Path) || repositoryPath.MatchString(u.Path)) {
+		return true
+	}
+	return repo != nil && permittedChange(u, *repo)
+}
+
+// atOrigin reports whether a request goes to the origin, by a plain path.
+func atOrigin(req *http.Request) bool {
+	u := req.URL
 	if u.Scheme != scheme || u.Host != host || req.Host != "" && req.Host != host {
 		return false
 	}
@@ -152,10 +168,7 @@ func permitted(req *http.Request, repo *forge.Repo) bool {
 			return false
 		}
 	}
-	if u.RawQuery == "" && (viewerPath.MatchString(u.Path) || repositoryPath.MatchString(u.Path)) {
-		return true
-	}
-	return repo != nil && permittedChange(u, *repo)
+	return true
 }
 
 // permittedChange knows the requests for the changes of one repository. The
@@ -252,6 +265,11 @@ func (c *Client) get(ctx context.Context, path, query string, into any) error {
 	if err != nil {
 		return err
 	}
+	return decode(data, into)
+}
+
+// decode reads an answer in JSON.
+func decode(data []byte, into any) error {
 	// One JSON object and nothing after it. A name is matched exactly, and
 	// an object with a repeated name is refused, so no second spelling of a
 	// field can stand in for the one that is read.
@@ -306,22 +324,35 @@ func (c *Client) exchange(ctx context.Context, path, query, media string, limit 
 	}
 	defer resp.Body.Close()
 
-	switch status := resp.StatusCode; {
-	case status == http.StatusOK:
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusError(resp.StatusCode)
+	}
+	return content(ctx, resp, media, limit)
+}
+
+// statusError is the failure of a request that was answered with another
+// status than the expected one.
+func statusError(status int) *Error {
+	switch {
 	case status == http.StatusUnauthorized:
-		return nil, &Error{Kind: Unauthorized, Status: status}
+		return &Error{Kind: Unauthorized, Status: status}
 	case status == http.StatusForbidden:
-		return nil, &Error{Kind: Forbidden, Status: status}
+		return &Error{Kind: Forbidden, Status: status}
 	case status == http.StatusNotFound:
-		return nil, &Error{Kind: NotFound, Status: status}
+		return &Error{Kind: NotFound, Status: status}
 	case status == http.StatusTooManyRequests:
-		return nil, &Error{Kind: RateLimited, Status: status}
+		return &Error{Kind: RateLimited, Status: status}
 	case status >= 300 && status < 400:
 		// Where the redirect points is not even looked at.
-		return nil, &Error{Kind: Redirected, Status: status}
+		return &Error{Kind: Redirected, Status: status}
 	default:
-		return nil, &Error{Kind: Status, Status: status}
+		return &Error{Kind: Status, Status: status}
 	}
+}
+
+// content reads the body of an answer, which has to be of the one media
+// type and no longer than the limit.
+func content(ctx context.Context, resp *http.Response, media string, limit int) ([]byte, error) {
 	if got, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || got != media {
 		return nil, &Error{Kind: Malformed}
 	}
@@ -353,7 +384,7 @@ const (
 	RateLimited
 	// Redirected: the forge answered with a redirect, which is not followed.
 	Redirected
-	// Status: any other status than 200.
+	// Status: any other status than the expected one.
 	Status
 	// Malformed: the answer is not the one JSON object the request expects.
 	Malformed

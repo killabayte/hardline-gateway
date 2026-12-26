@@ -18,7 +18,8 @@ const (
 	// MaxAnswer is how many bytes a tool may fill of one answer.
 	MaxAnswer = 63 << 10
 	// MaxWidth is how wide a plan may be, so that an answer has room for its
-	// preview beside the widest of everything else.
+	// preview beside the widest of everything else. It can grow and never
+	// shrink: the journals that there are were written by it.
 	MaxWidth = 43474
 )
 

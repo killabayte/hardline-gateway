@@ -12,9 +12,9 @@ import (
 // The reasons why a plan is not submitted. Their texts are written here and
 // hold nothing that anybody sent.
 var (
-	// ErrLive: the repository is not in dry-run, and nothing is published
-	// by this release.
-	ErrLive = errors.New("this release publishes nothing")
+	// ErrLive: the repository is not in dry-run, and there is nothing that
+	// publishes.
+	ErrLive = errors.New("nothing here publishes")
 	// ErrNotCurrent: the identifier is not that of the current preview.
 	ErrNotCurrent = errors.New("the plan is not the current preview of the review")
 	// ErrOtherPlan: the review was submitted with another plan.
@@ -152,11 +152,11 @@ func (r *Review) Submit(ctx context.Context, plan string, against Against) (made
 	if _, err := r.look(ctx, from, r.Verdict); err != nil {
 		return Submission{}, nil, err
 	}
-	if len(objections(terms, r.draft, r.Authorship(), r.Verdict, shown.Coverage)) > 0 {
+	if len(objections(terms, r.draft, r.Authorship(), r.Verdict, shown.Coverage, r.room)) > 0 {
 		return Submission{}, nil, ErrPolicy
 	}
 	if r.draft.Decision == forge.Approve {
-		if _, err := r.undisturbed(ctx, from, nil); err != nil {
+		if _, err := r.undisturbed(ctx, from, &confirmed{}); err != nil {
 			return Submission{}, nil, err
 		}
 	}

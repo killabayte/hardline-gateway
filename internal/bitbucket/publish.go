@@ -1,0 +1,200 @@
+package bitbucket
+
+import (
+	"bytes"
+	"context"
+	json "encoding/json/v2"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/killabayte/hardline-gateway/internal/credential"
+	"github.com/killabayte/hardline-gateway/internal/forge"
+)
+
+// Publisher writes on the pull requests of one repository as one account.
+// It knows two requests, a general comment on a pull request and the
+// approval of one, and it sends each of them once.
+//
+// It is not the client that reads, and has a guard of its own: what reads
+// cannot write, and this cannot read.
+type Publisher struct {
+	transport http.RoundTripper
+	token     credential.Secret
+	agent     string
+	repo      forge.Repo
+	// actor is the identity of the account that the token belongs to, as
+	// the caller has verified. What an answer names as the author has to be
+	// this one.
+	actor string
+}
+
+// Publisher returns what publishes on the changes of one repository, and of
+// no other, with the token of this client. Its requests go through the same
+// connection settings.
+func (c *Client) Publisher(repo forge.Repo, actor string) (*Publisher, error) {
+	if !validRepo(repo) || !identity.MatchString(actor) || actor != strings.ToLower(actor) {
+		return nil, &Error{Kind: Destination}
+	}
+	inner := c.transport.(guard).next
+	return &Publisher{transport: writeGuard{next: inner, repo: repo}, token: c.token, agent: c.agent, repo: repo, actor: actor}, nil
+}
+
+// approveRest is the approval of a pull request, after the part of the path
+// that names the repository. The comments have the path that they are read
+// from.
+var approveRest = regexp.MustCompile(`\Apullrequests/[1-9][0-9]{0,9}/approve\z`)
+
+// writeGuard is the last check before a request leaves that changes
+// something. Whatever built the request, only the two pass that a Publisher
+// sends, and only for its repository, which they name by its identity.
+type writeGuard struct {
+	next http.RoundTripper
+	repo forge.Repo
+}
+
+func (g writeGuard) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !permittedWrite(req, g.repo) {
+		return nil, &Error{Kind: Destination}
+	}
+	return g.next.RoundTrip(req)
+}
+
+func permittedWrite(req *http.Request, repo forge.Repo) bool {
+	if req.Method != http.MethodPost || !atOrigin(req) || req.URL.RawQuery != "" {
+		return false
+	}
+	// Nothing by which the transport could send the request a second time.
+	if req.GetBody != nil || req.Header["Idempotency-Key"] != nil || req.Header["X-Idempotency-Key"] != nil {
+		return false
+	}
+	rest, ok := strings.CutPrefix(req.URL.Path, byID(repo))
+	bare := req.Body == nil || req.Body == http.NoBody
+	switch {
+	case !ok:
+		return false
+	case commentsRest.MatchString(rest):
+		return !bare && req.ContentLength > 0 && req.Header.Get("Content-Type") == "application/json"
+	default:
+		return approveRest.MatchString(rest) && bare && req.ContentLength == 0
+	}
+}
+
+// Send does one step on the pull request of the pin, with one request. The
+// request is never repeated, whatever comes back.
+//
+// The receipt says that the step took effect where the answer shows exactly
+// that, and that it was refused where the answer is one by which Bitbucket
+// documents that it did nothing. Every other answer, and none, is an error:
+// the step may have taken effect.
+func (p *Publisher) Send(ctx context.Context, pin forge.Pin, step forge.Step) (forge.Receipt, error) {
+	if pin.Repo != p.repo || step.On != (forge.ChangeRef{Repo: pin.Repo, Change: pin.Change}) || !changeID.MatchString(pin.Change) {
+		return forge.Receipt{}, unsendable()
+	}
+	switch {
+	case (step.Kind == forge.StepComment || step.Kind == forge.StepSummary) && step.Body != "":
+		return p.comment(ctx, pin.Change, step.Body)
+	case step.Kind == forge.StepApprove && step.Body == "":
+		return p.approve(ctx, pin.Change)
+	default:
+		return forge.Receipt{}, unsendable()
+	}
+}
+
+// comment makes a general comment with that text. A summary is one too.
+func (p *Publisher) comment(ctx context.Context, change, text string) (forge.Receipt, error) {
+	var asked struct {
+		Content struct {
+			Raw string `json:"raw"`
+		} `json:"content"`
+	}
+	asked.Content.Raw = text
+	body, err := json.Marshal(asked)
+	if err != nil {
+		// A text that is no text has no form in JSON.
+		return forge.Receipt{}, unsendable()
+	}
+	var made comment
+	refused, err := p.post(ctx, "pullrequests/"+change+"/comments", body, http.StatusCreated, []int{http.StatusForbidden, http.StatusNotFound}, &made)
+	if err != nil || refused {
+		return refusal(refused), err
+	}
+	// It is the comment that was asked for, or nobody knows what it is.
+	read, _, ok := made.read(change)
+	if !ok || read.Author.ID != p.actor || read.Body != text || read.Parent != "" || read.Inline != nil || read.Deleted || read.Pending {
+		return forge.Receipt{}, &Error{Kind: Malformed}
+	}
+	return forge.Receipt{Effect: forge.TookEffect, ID: read.ID}, nil
+}
+
+// approve approves the pull request.
+func (p *Publisher) approve(ctx context.Context, change string) (forge.Receipt, error) {
+	var given participant
+	refused, err := p.post(ctx, "pullrequests/"+change+"/approve", nil, http.StatusOK, []int{http.StatusUnauthorized, http.StatusNotFound}, &given)
+	if err != nil || refused {
+		return refusal(refused), err
+	}
+	if verdict, ok := verdictOf(&[]participant{given}, p.actor); !ok || verdict != forge.VerdictApproved {
+		return forge.Receipt{}, &Error{Kind: Malformed}
+	}
+	return forge.Receipt{Effect: forge.TookEffect}, nil
+}
+
+func refusal(refused bool) forge.Receipt {
+	if !refused {
+		return forge.Receipt{}
+	}
+	return forge.Receipt{Effect: forge.Refused}
+}
+
+// post sends one POST request to a path of the repository and decodes the
+// answer of the status want. It reports one of the refusals by its status
+// alone.
+func (p *Publisher) post(ctx context.Context, rest string, body []byte, want int, refusals []int, into any) (refused bool, err error) {
+	// The transport sends nothing for a caller that has given up before.
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	refused, err = p.exchange(ctx, rest, body, want, refusals, into)
+	// As for a request that reads: what came when the time was over is no
+	// answer.
+	if ctx.Err() != nil {
+		return false, failed(ctx, nil)
+	}
+	return refused, err
+}
+
+func (p *Publisher) exchange(ctx context.Context, rest string, body []byte, want int, refusals []int, into any) (refused bool, err error) {
+	target := url.URL{Scheme: scheme, Host: host, Path: byID(p.repo) + rest}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), nil)
+	if err != nil {
+		return false, &Error{Kind: Destination}
+	}
+	if body != nil {
+		// Set by hand, so that the request has no way to get its body again.
+		req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Authorization", "Bearer "+p.token.Reveal())
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", p.agent)
+
+	resp, err := p.transport.RoundTrip(req)
+	if err != nil {
+		return false, failed(ctx, err)
+	}
+	defer resp.Body.Close()
+	switch {
+	case slices.Contains(refusals, resp.StatusCode):
+		return true, nil
+	case resp.StatusCode != want:
+		return false, statusError(resp.StatusCode)
+	}
+	data, err := content(ctx, resp, "application/json", bodyLimit)
+	if err != nil {
+		return false, err
+	}
+	return false, decode(data, into)
+}

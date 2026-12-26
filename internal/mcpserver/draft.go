@@ -183,9 +183,10 @@ func (g *gateway) showDraft(_ context.Context, args map[string]string) (answer, 
 }
 
 // submit checks a plan against the journal, the configuration and the forge
-// as they are now, and simulates it. It publishes only where the server was
-// started with something that can, which no release is. What it is given to
-// ask the forge with only reads.
+// as they are now, and simulates or publishes it, as the mode of the
+// repository says. What it is given to ask the forge with only reads. What
+// publishes is another thing, and is made for a repository in live mode when
+// everything before the first step has held.
 func (g *gateway) submit(ctx context.Context, args map[string]string) (answer, error) {
 	return g.atDesk(args["review_id"], func(r *review.Review) (deed, error) {
 		against := review.Against{
@@ -206,7 +207,7 @@ func (g *gateway) submit(ctx context.Context, args map[string]string) (answer, e
 				if err != nil {
 					return nil, err
 				}
-				to, err := publish(account, r.Terms().Repo)
+				to, err := publish(account, r.Terms().Repo, r.Terms().Actor)
 				if err != nil || to == nil {
 					return nil, said(textInternal)
 				}

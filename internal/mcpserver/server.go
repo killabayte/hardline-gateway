@@ -2,9 +2,10 @@
 //
 // It offers the tools that read a review, which are open_review, read_patch
 // and list_threads, and those that prepare what is said of it: set_draft,
-// show_draft and submit_review. The last one simulates a submission, unless
-// the server was started with something that publishes. Nothing in this
-// package can change anything at the forge by itself. Everything that a tool
+// show_draft and submit_review. The last one simulates a submission or
+// publishes it, as the mode of the repository says, and publishes with what
+// the server was started with. Nothing in this package can change anything
+// at the forge by itself. Everything that a tool
 // returns of a change was written by other people. It leaves this package as
 // the value of a named member of a result and as nothing else: no
 // description, no name of a member and no text of a failure is made of it.
@@ -85,6 +86,9 @@ type Options struct {
 	// ValidChange reports whether a text can be the identifier of a change
 	// at the provider. It asks nobody.
 	ValidChange func(change string) bool
+	// MaxDiscussion is how many comments a discussion has at most that the
+	// provider gives whole. Without it nothing is approved.
+	MaxDiscussion int
 	// Plan turns a draft into the steps of the provider. It asks nobody.
 	Plan review.Planner
 	// Connect returns the account of the owner with the credential of the
@@ -92,10 +96,11 @@ type Options struct {
 	Connect func(ctx context.Context) (Forge, error)
 	// Journal has the submissions of the user.
 	Journal *journal.Store
-	// Publish returns what publishes on one repository with the account.
-	// Nil: the server publishes nothing, and refuses to submit for a
-	// repository in live mode. No configuration and no argument sets it.
-	Publish func(account Forge, repo forge.Repo) (review.Publisher, error)
+	// Publish returns what publishes on one repository, and on no other, with
+	// an account that Connect returned and that was shown to have the
+	// identity actor. It is asked for a repository in live mode alone. Nil:
+	// the server publishes nothing, and refuses to submit for such a one.
+	Publish func(account Forge, repo forge.Repo, actor string) (review.Publisher, error)
 }
 
 // ErrIdentity: the name and the version of the server take more room in a
@@ -148,7 +153,7 @@ func newGateway(life context.Context, o Options, random io.Reader) (*gateway, er
 		return nil, ErrIdentity
 	}
 	return &gateway{life: life, options: o, store: review.NewStore(review.Limits{
-		Reviews: maxReviews, Content: maxContent, Files: maxFiles, Talk: journal.MaxTalk,
+		Reviews: maxReviews, Content: maxContent, Files: maxFiles, Talk: journal.MaxTalk, Comments: o.MaxDiscussion,
 		PatchPage: patchPage, ThreadPage: threadPage,
 		Body: maxBody, Title: maxTitle, Description: maxDescription, Name: maxName,
 		PatchFits: patchFits, ThreadsFit: threadsFit,

@@ -65,8 +65,10 @@ type world struct {
 	// before each answer with the discussion, and answer decides on a step:
 	// whether it takes effect, and what comes back.
 	inspectErr, compareErr, threadsErr error
-	answer                             func(n int, usual forge.Receipt) (took bool, receipt forge.Receipt, err error)
-	problems                           []string
+	// late, when a test sets it, changes what the discussion shows, or fails.
+	late     func(ctx context.Context, set *forge.ThreadSet) error
+	answer   func(n int, usual forge.Receipt) (took bool, receipt forge.Receipt, err error)
+	problems []string
 	// outside is told of every step that took effect or did not.
 	outside func(step forge.Step)
 }
@@ -96,14 +98,16 @@ func (w *world) Compare(_ context.Context, asked forge.Pin) (c forge.Comparison,
 	return c, err
 }
 
-func (w *world) Threads(_ context.Context, on forge.ChangeRef) (set forge.ThreadSet, err error) {
+func (w *world) Threads(ctx context.Context, on forge.ChangeRef) (set forge.ThreadSet, err error) {
 	w.tr.around("threads", func() {
 		set = forge.ThreadSet{Gaps: slices.Clone(w.discussion.Gaps)}
 		for _, thread := range w.discussion.Threads {
 			thread.Comments = slices.Clone(thread.Comments)
 			set.Threads = append(set.Threads, thread)
 		}
-		err = w.threadsErr
+		if err = w.threadsErr; w.late != nil {
+			err = w.late(ctx, &set)
+		}
 	})
 	return set, err
 }
@@ -241,7 +245,7 @@ func newPlace(t *testing.T) *place {
 // them: nothing goes wrong any more.
 func (p *place) calm() *place {
 	tr := &trace{}
-	p.tr, p.inspectErr, p.compareErr, p.threadsErr, p.answer = tr, nil, nil, nil, nil
+	p.tr, p.inspectErr, p.compareErr, p.threadsErr, p.answer, p.late = tr, nil, nil, nil, nil, nil
 	return &place{world: p.world, dir: p.dir, disk: traced{tr: tr}}
 }
 
