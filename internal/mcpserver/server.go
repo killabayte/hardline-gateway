@@ -2,11 +2,12 @@
 //
 // It offers the tools that read a review, which are open_review, read_patch
 // and list_threads, and those that prepare what is said of it: set_draft,
-// show_draft and submit_review. The last one simulates a submission. Nothing
-// in this package can change anything at the forge. Everything that a tool returns of a change was written by
-// other people. It leaves this package as the value of a named member of a
-// result and as nothing else: no description, no name of a member and no
-// text of a failure is made of it.
+// show_draft and submit_review. The last one simulates a submission, unless
+// the server was started with something that publishes. Nothing in this
+// package can change anything at the forge by itself. Everything that a tool
+// returns of a change was written by other people. It leaves this package as
+// the value of a named member of a result and as nothing else: no
+// description, no name of a member and no text of a failure is made of it.
 package mcpserver
 
 import (
@@ -22,6 +23,7 @@ import (
 
 	"github.com/killabayte/hardline-gateway/internal/config"
 	"github.com/killabayte/hardline-gateway/internal/forge"
+	"github.com/killabayte/hardline-gateway/internal/journal"
 	"github.com/killabayte/hardline-gateway/internal/review"
 )
 
@@ -87,6 +89,12 @@ type Options struct {
 	// Connect returns the account of the owner with the credential of the
 	// configuration. It may read the credential. It sends nothing.
 	Connect func(ctx context.Context) (Forge, error)
+	// Journal has the submissions of the user.
+	Journal *journal.Store
+	// Publish returns what publishes on one repository with the account.
+	// Nil: the server publishes nothing, and refuses to submit for a
+	// repository in live mode. No configuration and no argument sets it.
+	Publish func(account Forge, repo forge.Repo) (review.Publisher, error)
 }
 
 // ErrIdentity: the name and the version of the server take more room in a
@@ -102,12 +110,19 @@ var ErrIdentity = errors.New("the version of this build is longer than the MCP s
 // Standard output belongs to the protocol: nothing else may write to it
 // while Run is active. Starting the server and listing its tools read no
 // credential and send nothing.
-func Run(ctx context.Context, o Options) error {
+//
+// A step of a publication that was sent already is waited for, and what
+// became of it is recorded, before Run returns: when ctx is cancelled and
+// when the client is gone. Nothing more is sent then. The SDK does this: it
+// ends the calls of a client that is gone, and returns after the last call.
+func Run(ctx context.Context, o Options) error { return run(ctx, o, &mcp.StdioTransport{}) }
+
+func run(ctx context.Context, o Options, transport mcp.Transport) error {
 	server, err := New(ctx, o)
 	if err != nil {
 		return err
 	}
-	return server.Run(ctx, &mcp.StdioTransport{})
+	return server.Run(ctx, transport)
 }
 
 // New returns the server, for a transport of the caller's choice. Its tools

@@ -87,7 +87,8 @@ func TestMCPOpensAReviewWithTheTokenOfItsConfiguration(t *testing.T) {
 	fixture := bitbuckettest.Start(t, "api.bitbucket.org", http.HandlerFunc(change))
 	kept := &vaults{tokens: map[string]string{}}
 	var stdout, stderr bytes.Buffer
-	p := &program{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, network: fixture.Network, keychain: kept.open}
+	journals := filepath.Join(t.TempDir(), "journal")
+	p := &program{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, network: fixture.Network, keychain: kept.open, journal: func() (string, error) { return journals, nil }}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -279,7 +280,7 @@ func TestMCPStopsWhileTheForgeIsSilent(t *testing.T) {
 	}))
 	kept := &vaults{tokens: map[string]string{location: marker}}
 	var stdout, stderr bytes.Buffer
-	p := &program{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, network: fixture.Network, keychain: kept.open}
+	p := &program{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, network: fixture.Network, keychain: kept.open, journal: noJournal}
 
 	// As `hardline mcp` runs it, on another transport than standard input
 	// and output: one context is the life of the server and ends its run.

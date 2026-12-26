@@ -17,6 +17,7 @@ import (
 	"github.com/killabayte/hardline-gateway/internal/bitbucket"
 	"github.com/killabayte/hardline-gateway/internal/config"
 	"github.com/killabayte/hardline-gateway/internal/credential"
+	"github.com/killabayte/hardline-gateway/internal/journal"
 	"github.com/killabayte/hardline-gateway/internal/mcpserver"
 )
 
@@ -37,6 +38,8 @@ Usage:
   hardline auth [--config PATH]
   hardline doctor [--config PATH]
   hardline mcp [--config PATH]
+  hardline log [SUBMISSION]
+  hardline reconcile SUBMISSION --step N --outcome published|not-published
   hardline version
   hardline help
 
@@ -54,6 +57,12 @@ Commands:
            and changes nothing.
   mcp      Serve the Model Context Protocol on standard input and output.
            An MCP client starts this command.
+  log      Show what was submitted, the newest first, simulations included.
+           With a SUBMISSION, show all of that one, with its texts.
+  reconcile
+           Record what became of a step whose outcome is not known, after you
+           looked at the pull request at the forge. It sends nothing. You
+           confirm it at the terminal.
   version  Print the version.
   help     Print this text.
 
@@ -65,23 +74,31 @@ configuration directory. A configuration that you name with --config needs
 the same --config on every command, also on one that a message tells you to
 run: the stored token belongs to the place of its configuration. No command
 sets live mode: you enable it for a repository by editing the configuration.
+
+Submissions are kept in the directory hardline/journal of your user
+configuration directory, whatever --config says, with the texts of the plan,
+until you remove them. Without them Hardline does not know what it published,
+and a plan can be published twice.
 `
 
 // program is one run of the command: its streams, and how it reaches the
-// forge and the Keychain.
+// forge, the Keychain and the journal.
 //
-// A release reaches the real network and the real Keychain. The two fields
-// are there for tests, which put a local stand-in behind them. No argument,
-// environment variable or configuration value sets them.
+// A release reaches the real network and the real Keychain. The three fields
+// are there for tests, which put a local stand-in behind them. No argument
+// and no configuration value sets them.
 type program struct {
 	stdin          io.Reader
 	stdout, stderr io.Writer
 	network        bitbucket.Network
 	keychain       func(location string) (credential.Vault, error)
+	// journal is the directory of the submissions, which is that of the
+	// user in a release.
+	journal func() (string, error)
 }
 
 func main() {
-	p := &program{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, keychain: credential.Keychain}
+	p := &program{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, keychain: credential.Keychain, journal: journal.DefaultDir}
 	os.Exit(p.run(os.Args[1:]))
 }
 
@@ -103,6 +120,10 @@ func (p *program) run(args []string) int {
 		return p.runDoctor(rest)
 	case "mcp":
 		return p.runMCP(rest)
+	case "log":
+		return p.runLog(rest)
+	case "reconcile":
+		return p.runReconcile(rest)
 	case "version", "help", "-h", "--help":
 		if len(rest) > 0 {
 			return usageError(stderr, command+" takes no arguments")

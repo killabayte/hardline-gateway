@@ -1,13 +1,15 @@
 package review
 
 import (
-	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
-	"hash"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/killabayte/hardline-gateway/internal/forge"
+	"github.com/killabayte/hardline-gateway/internal/journal"
 )
 
 // steady is a forge that says what a review was captured with.
@@ -27,52 +29,35 @@ func (s steady) Threads(context.Context, forge.ChangeRef) (forge.ThreadSet, erro
 // leads to a current plan that it refuses, so the state is made here by
 // hand: the review counts as previewed and was not read.
 func TestThePolicyStandsAtTheSubmissionToo(t *testing.T) {
+	repo := forge.Repo{Name: "w/r", ID: "{3}"}
 	r := &Review{
+		Pin:   forge.Pin{Repo: repo, Change: "7", Source: "a", Destination: "b"},
 		Actor: "{1}", Author: forge.Account{ID: "{2}"}, Verdict: forge.VerdictNone,
 		Files:     []*File{{ID: "file_1", pages: make([]Page, 1), read: make([]bool, 1)}},
-		terms:     Terms{Mode: ModeDryRun, Grants: []string{"comment", "approve"}},
+		terms:     Terms{Provider: "p", Actor: "{1}", Alias: "trial", Repo: repo, Mode: ModeDryRun, Grants: []string{"comment", "approve"}},
 		draft:     forge.Draft{Summary: "s", Decision: forge.Approve},
-		current:   &Preview{PlanID: "plan_1"},
 		talkPrint: discussionPrint(forge.ThreadSet{}),
 	}
-	against := Against{Terms: func() (Terms, error) { return r.terms, nil }, Source: func() (Source, error) { return steady{r}, nil }}
+	place := filepath.Join(t.TempDir(), "journal")
+	against := Against{
+		Terms:   func() (Terms, error) { return r.terms, nil },
+		Source:  func() (Source, error) { return steady{r}, nil },
+		Journal: journal.New(func() (string, error) { return place, nil }, rand.Reader, time.Now),
+	}
+	previewed := func() string {
+		asked := steps(r.on(), r.draft)
+		r.current = &Preview{Steps: asked, PlanID: r.plan(asked).ID()}
+		return r.current.PlanID
+	}
 	if r.Coverage().Complete {
 		t.Fatal("the review counts as read")
 	}
-	if made, record, err := r.Simulate(context.Background(), "plan_1", against); !errors.Is(err, ErrPolicy) || record != nil || made.PlanID != "" {
+	if made, record, err := r.Submit(context.Background(), previewed(), against); !errors.Is(err, ErrPolicy) || record != nil || made.PlanID != "" {
 		t.Errorf("an approval without coverage: %+v, %v", made, err)
 	}
 	// The same with a comment in the place of the approval goes through.
 	r.draft.Decision = forge.Keep
-	if _, _, err := r.Simulate(context.Background(), "plan_1", against); err != nil {
+	if _, _, err := r.Submit(context.Background(), previewed(), against); err != nil {
 		t.Errorf("a comment without coverage: %v", err)
-	}
-}
-
-// written is a hash that keeps what it is given.
-type written struct {
-	hash.Hash
-	bytes []byte
-}
-
-func (w *written) Write(p []byte) (int, error) {
-	w.bytes = append(w.bytes, p...)
-	return len(p), nil
-}
-
-// A number goes into a digest with all of its 64 bits, whatever machine this
-// is built for. On one of 32 bits this test would not compile if a number
-// were taken as an int.
-func TestANumberInADigestIsWhole(t *testing.T) {
-	for n, want := range map[int64][]byte{
-		1:         {0, 0, 0, 0, 0, 0, 0, 1},
-		1<<32 + 1: {0, 0, 0, 1, 0, 0, 0, 1},
-		-1:        {255, 255, 255, 255, 255, 255, 255, 255},
-	} {
-		w := &written{}
-		digest{w}.number(n)
-		if !bytes.Equal(w.bytes, want) {
-			t.Errorf("%d is written as %v", n, w.bytes)
-		}
 	}
 }

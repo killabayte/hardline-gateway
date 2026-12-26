@@ -3,11 +3,13 @@ package review_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/killabayte/hardline-gateway/internal/forge"
+	"github.com/killabayte/hardline-gateway/internal/journal"
 	"github.com/killabayte/hardline-gateway/internal/review"
 )
 
@@ -19,22 +21,34 @@ type now struct {
 	source   *source
 	fromErr  error
 	calls    []string
+	journal  *journal.Store
 }
 
-func nowOf(r *review.Review) *now {
-	n := &now{terms: r.Terms()}
+func nowOf(t *testing.T, r *review.Review) *now {
+	n := &now{terms: r.Terms(), journal: storeIn(filepath.Join(t.TempDir(), "journal"), quick{})}
 	n.source = &source{states: []forge.State{{Pin: r.Pin, Verdict: r.Verdict, Meta: forge.Meta{Author: forge.Account{ID: r.Author.ID}}}}, discussion: talk()}
 	return n
 }
 
 func (n *now) against() review.Against {
 	return review.Against{
-		Terms:  func() (review.Terms, error) { n.calls = append(n.calls, "terms"); return n.terms, n.termsErr },
-		Source: func() (review.Source, error) { n.calls = append(n.calls, "source"); return n.source, n.fromErr },
+		Terms:   func() (review.Terms, error) { n.calls = append(n.calls, "terms"); return n.terms, n.termsErr },
+		Source:  func() (review.Source, error) { n.calls = append(n.calls, "source"); return n.source, n.fromErr },
+		Journal: n.journal,
 	}
 }
 
 func (n *now) asked() []string { return append(slices.Clone(n.calls), n.source.calls...) }
+
+// kinds are the kinds of the steps of a submission. Every step of it has an
+// outcome.
+func kinds(s review.Submission) []forge.StepKind {
+	var out []forge.StepKind
+	for _, step := range s.Plan.Steps {
+		out = append(out, step.Kind)
+	}
+	return out[:len(s.Steps)]
+}
 
 // ready is a review that was read whole, with a draft and its preview.
 func ready(t *testing.T, draft forge.Draft) (*review.Review, string) {
@@ -62,10 +76,10 @@ func TestASimulation(t *testing.T) {
 		"a comment":   {commentOnly, []string{"terms", "source", "inspect"}, []forge.StepKind{forge.StepComment}},
 	} {
 		r, id := ready(t, tc.draft)
-		n := nowOf(r)
-		made, record, err := r.Simulate(context.Background(), id, n.against())
-		if err != nil || made.PlanID != id || made.Mode != "dry-run" || !slices.Equal(made.Steps, tc.steps) {
-			t.Fatalf("%s: Simulate = %+v, %v", name, made, err)
+		n := nowOf(t, r)
+		made, record, err := r.Submit(context.Background(), id, n.against())
+		if err != nil || made.PlanID != id || made.Plan.Mode != "dry-run" || made.Replayed || made.Result() != journal.ResultSimulated || !slices.Equal(kinds(made), tc.steps) {
+			t.Fatalf("%s: Submit = %+v, %v", name, made, err)
 		}
 		if !slices.Equal(n.asked(), tc.asked) || !slices.Equal(n.source.actors, []string{viewer}) {
 			t.Errorf("%s: asked %v for %v", name, n.asked(), n.source.actors)
@@ -77,14 +91,14 @@ func TestASimulation(t *testing.T) {
 		record()
 
 		// From here on nothing is asked and nothing changes.
-		n = nowOf(r)
+		n = nowOf(t, r)
 		n.terms, n.termsErr, n.fromErr = review.Terms{}, errStop, errStop
-		again, record, err := r.Simulate(context.Background(), id, n.against())
-		if err != nil || !reflect.DeepEqual(again, made) {
+		again, record, err := r.Submit(context.Background(), id, n.against())
+		if made.Replayed = true; err != nil || !reflect.DeepEqual(again, made) {
 			t.Errorf("%s: submitted again: %+v, %v", name, again, err)
 		}
 		record()
-		if _, _, err := r.Simulate(context.Background(), "plan_other", n.against()); !errors.Is(err, review.ErrOtherPlan) {
+		if _, _, err := r.Submit(context.Background(), "plan_other", n.against()); !errors.Is(err, review.ErrOtherPlan) {
 			t.Errorf("%s: another plan: %v", name, err)
 		}
 		if _, err := r.Replace(commentOnly, anySize); !errors.Is(err, review.ErrSubmitted) {
@@ -181,9 +195,9 @@ func TestAStalePlan(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for _, draft := range []forge.Draft{approval, commentOnly} {
 				r, id := ready(t, draft)
-				n := nowOf(r)
+				n := nowOf(t, r)
 				tc.change(n)
-				made, record, err := r.Simulate(context.Background(), id, n.against())
+				made, record, err := r.Submit(context.Background(), id, n.against())
 				if tc.approval && draft.Decision == forge.Keep {
 					// A comment does not wait for the discussion.
 					if err != nil || !slices.Equal(n.asked(), inspected) {
@@ -195,7 +209,7 @@ func TestAStalePlan(t *testing.T) {
 					t.Errorf("%s: %+v, %v after %v; want %v after %v", draft.Decision, made, err, n.asked(), tc.want, tc.asked)
 				}
 				// Nothing is recorded, and the plan can be tried again.
-				if _, _, err := r.Simulate(context.Background(), id, nowOf(r).against()); err != nil {
+				if _, _, err := r.Submit(context.Background(), id, nowOf(t, r).against()); err != nil {
 					t.Errorf("%s: tried again: %v", draft.Decision, err)
 				}
 			}
@@ -221,9 +235,9 @@ func TestWhatDoesNotMakeAPlanStale(t *testing.T) {
 		"the threads in another order": func(n *now) { slices.Reverse(n.source.discussion.Threads) },
 	} {
 		r, id := ready(t, approval)
-		n := nowOf(r)
+		n := nowOf(t, r)
 		change(n)
-		if _, _, err := r.Simulate(context.Background(), id, n.against()); err != nil {
+		if _, _, err := r.Submit(context.Background(), id, n.against()); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -232,7 +246,7 @@ func TestWhatDoesNotMakeAPlanStale(t *testing.T) {
 	replace(t, r, commentOnly)
 	id := preview(t, r).PlanID
 	readAll(t, r)
-	made, _, err := r.Simulate(context.Background(), id, nowOf(r).against())
+	made, _, err := r.Submit(context.Background(), id, nowOf(t, r).against())
 	if err != nil || !made.Shown.Coverage.Complete || preview(t, r).PlanID != id {
 		t.Errorf("after reading on: %+v, %v", made, err)
 	}
@@ -246,10 +260,10 @@ func TestNothingIsSubmittedInLiveMode(t *testing.T) {
 		readAll(t, r)
 		replace(t, r, approval)
 		id := preview(t, r).PlanID
-		n := nowOf(r)
+		n := nowOf(t, r)
 		for _, plan := range []string{id, "plan_other"} {
-			if made, record, err := r.Simulate(context.Background(), plan, n.against()); !errors.Is(err, review.ErrLive) || record != nil || made.PlanID != "" {
-				t.Errorf("%q: Simulate = %+v, %v", mode, made, err)
+			if made, record, err := r.Submit(context.Background(), plan, n.against()); !errors.Is(err, review.ErrLive) || record != nil || made.PlanID != "" {
+				t.Errorf("%q: Submit = %+v, %v", mode, made, err)
 			}
 		}
 		if id == "" || len(n.asked()) != 0 {
@@ -273,7 +287,7 @@ func TestASubmissionForACallerThatGaveUp(t *testing.T) {
 	} {
 		r, id := ready(t, approval)
 		ctx, cancel := context.WithCancel(context.Background())
-		n := nowOf(r)
+		n := nowOf(t, r)
 		against := n.against()
 		terms, from := against.Terms, against.Source
 		at := func(step string) {
@@ -285,7 +299,7 @@ func TestASubmissionForACallerThatGaveUp(t *testing.T) {
 		against.Terms = func() (review.Terms, error) { at("terms"); return terms() }
 		against.Source = func() (review.Source, error) { at("source"); return from() }
 		n.source.during = map[int]func(){1: func() { at("inspect") }, 2: func() { at("threads") }}
-		made, record, err := r.Simulate(ctx, id, against)
+		made, record, err := r.Submit(ctx, id, against)
 		if !errors.Is(err, context.Canceled) || record != nil || made.PlanID != "" || !slices.Equal(n.asked(), tc.asked) {
 			t.Errorf("during %q: %+v, %v after %v, want %v", tc.during, made, err, n.asked(), tc.asked)
 		}

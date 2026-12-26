@@ -53,7 +53,7 @@ func TestMain(m *testing.M) {
 // a Keychain. A test that needs them brings its own stand-ins.
 func command(args ...string) (code int, stdout, stderr string) {
 	var out, errs bytes.Buffer
-	p := &program{stdin: strings.NewReader(""), stdout: &out, stderr: &errs, network: offline, keychain: noKeychain}
+	p := &program{stdin: strings.NewReader(""), stdout: &out, stderr: &errs, network: offline, keychain: noKeychain, journal: noJournal}
 	code = p.run(args)
 	return code, out.String(), errs.String()
 }
@@ -70,6 +70,8 @@ var offline = bitbucket.Network{Dial: func(context.Context, string, string) (net
 func noKeychain(string) (credential.Vault, error) {
 	return nil, errors.New("this test has no Keychain")
 }
+
+func noJournal() (string, error) { return "", errors.New("this test has no journal") }
 
 func configPath(t *testing.T) string {
 	t.Helper()

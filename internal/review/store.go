@@ -247,7 +247,7 @@ func (s *Store) build(ctx context.Context, captured Captured) (*Review, error) {
 
 	r.Actor, r.Verdict = b.keep(captured.Actor), captured.Verdict
 	r.terms, r.terms.Grants = captured.Terms, slices.Clone(captured.Terms.Grants)
-	r.talkPrint = discussionPrint(captured.Discussion)
+	r.talkPrint, r.patchPrint = discussionPrint(captured.Discussion), comparisonPrint(captured.Comparison)
 	r.draft.Decision = forge.Keep
 
 	for _, change := range captured.Comparison.Files {

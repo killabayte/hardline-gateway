@@ -1,0 +1,412 @@
+package mcpserver
+
+import (
+	"context"
+	"crypto/rand"
+	stdjson "encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/killabayte/hardline-gateway/internal/bitbucket"
+	"github.com/killabayte/hardline-gateway/internal/config"
+	"github.com/killabayte/hardline-gateway/internal/forge"
+	"github.com/killabayte/hardline-gateway/internal/journal"
+	"github.com/killabayte/hardline-gateway/internal/review"
+)
+
+// recording is a forge with one change that takes what is published there
+// and keeps it. Only a test has one: a release publishes nothing.
+type recording struct {
+	still
+	mu       sync.Mutex
+	sent     []forge.Step
+	approved bool
+	source   string // in the place of the usual revision
+	// answer decides on a step in the place of the usual receipt.
+	answer func(n int, usual forge.Receipt) (forge.Receipt, error)
+	// on runs while a step is under way.
+	on func(n int)
+}
+
+func (r *recording) Reader(forge.Repo) (review.Source, error) { return r, nil }
+
+func (r *recording) Inspect(ctx context.Context, change forge.ChangeRef, actor string) (forge.State, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	state, err := r.still.Inspect(ctx, change, actor)
+	state.Verdict = forge.VerdictNone
+	if r.approved {
+		state.Verdict = forge.VerdictApproved
+	}
+	if r.source != "" {
+		state.Pin.Source = r.source
+	}
+	state.Meta.Author.ID = "{99999999-8888-7777-6666-555555555555}"
+	return state, err
+}
+
+func (r *recording) Threads(context.Context, forge.ChangeRef) (forge.ThreadSet, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var set forge.ThreadSet
+	for i, step := range r.sent {
+		if step.Kind != forge.StepApprove {
+			set.Threads = append(set.Threads, forge.Thread{Resolution: forge.ThreadUnresolved, Comments: []forge.Comment{{ID: strconv.Itoa(i + 1), Author: forge.Account{ID: testActor}, Body: step.Body}}})
+		}
+	}
+	return set, nil
+}
+
+func (r *recording) Send(_ context.Context, _ forge.Pin, step forge.Step) (forge.Receipt, error) {
+	r.mu.Lock()
+	r.sent = append(r.sent, step)
+	n := len(r.sent)
+	usual := forge.Receipt{Effect: forge.TookEffect, ID: strconv.Itoa(n)}
+	if step.Kind == forge.StepApprove {
+		r.approved, usual.ID = true, ""
+	}
+	r.mu.Unlock()
+	if r.on != nil {
+		r.on(n)
+	}
+	if r.answer != nil {
+		return r.answer(n, usual)
+	}
+	return usual, nil
+}
+
+func (r *recording) steps() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.sent)
+}
+
+// publishing are the options of a server for a repository in live mode that
+// publishes to a recording, with the directory of its journals.
+func publishing(t *testing.T, r *recording) (Options, string) {
+	t.Helper()
+	r.files = []forge.FileChange{{Status: forge.Added, NewPath: "one.txt", Added: 1, Patch: []byte("@@ -0,0 +1 @@\n+x\n")}}
+	path := filepath.Join(t.TempDir(), "config.json")
+	content := `{"account": {"provider": "bitbucket-cloud", "actor_id": "` + testActor + `", "credential": "keychain"},
+		"repositories": {"trial": {"repository": "workspace/disposable-repo", "repository_id": "` + testRepo + `", "mode": "live", "allow": ["comment", "approve"], "disclosure": true}}}`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	return Options{
+		Version: "test", Config: cfg, ValidChange: func(string) bool { return true }, Plan: bitbucket.Plan, Journal: journalIn(dir),
+		Connect: func(context.Context) (Forge, error) { return r, nil },
+		Publish: func(account Forge, repo forge.Repo) (review.Publisher, error) {
+			if account != Forge(r) || repo.ID != testRepo {
+				t.Errorf("it publishes with %v on %v", account, repo)
+			}
+			return r, nil
+		},
+	}, dir
+}
+
+func publisherOf(t *testing.T, r *recording) (g *gateway, dir string) {
+	t.Helper()
+	o, dir := publishing(t, r)
+	g, err := newGateway(context.Background(), o, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g, dir
+}
+
+// recordedIn returns the submissions that the journals below a directory
+// have.
+func recordedIn(t *testing.T, dir string) (all []journal.Submission) {
+	t.Helper()
+	s := journalIn(dir)
+	names, _, err := s.Names()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		h, err := s.Read(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, h.Submissions()...)
+	}
+	return all
+}
+
+func submitted(t *testing.T, text string) (out submissionOut) {
+	t.Helper()
+	if err := stdjson.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("%v: %s", err, text)
+	}
+	return out
+}
+
+// What submit_review says of a publication, and of the same plan again:
+// from the same review, and from another one of another process.
+func TestWhatASubmissionSaysOfAPublication(t *testing.T) {
+	r := &recording{}
+	g, dir := publisherOf(t, r)
+	id, plan := drafted(t, g)
+	first := succeeds(t, g, "submit_review", map[string]any{"review_id": id, "plan_id": plan})
+	h := recordedIn(t, dir)
+	if len(h) != 1 {
+		t.Fatalf("the journal has %+v", h)
+	}
+	const end = `","mode":"live","replayed":false,"result":"published","stopped":"completed",` +
+		`"steps":[{"step":1,"kind":"summary","outcome":"confirmed","remote_id":"1"},{"step":2,"kind":"approve","outcome":"confirmed"}],` +
+		`"verification":{"result":"verified","differs":[],"missing":[]}}`
+	if want := `{"review_id":"` + id + `","submission_id":"` + h[0].ID + `","plan_id":"` + plan + end; first != want {
+		t.Errorf("submit_review says %s\nwant %s", first, want)
+	}
+	if again := succeeds(t, g, "submit_review", map[string]any{"review_id": id, "plan_id": plan}); again != strings.Replace(first, `"replayed":false`, `"replayed":true`, 1) {
+		t.Errorf("submitted again: %s", again)
+	}
+	for tool, arguments := range map[string]map[string]any{"set_draft": draftFor(id, "second"), "submit_review": {"review_id": id, "plan_id": "plan_x"}} {
+		if text, failed := through(t, g, context.Background(), tool, arguments, nil, nil); !failed || text != textSubmitted {
+			t.Errorf("%s after it: %s", tool, text)
+		}
+	}
+
+	// Another process that never saw the approval.
+	r.approved = false
+	hidden := r.sent
+	r.sent = nil
+	o, _ := publishing(t, r)
+	o.Journal = journalIn(dir)
+	other, err := newGateway(context.Background(), o, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, plan2 := drafted(t, other)
+	if plan2 != plan {
+		t.Fatal("it is another plan")
+	}
+	text := succeeds(t, other, "submit_review", map[string]any{"review_id": id2, "plan_id": plan})
+	if want := strings.Replace(strings.Replace(first, id, id2, 1), `"replayed":false`, `"replayed":true`, 1); text != want || r.steps() != 0 {
+		t.Errorf("in another process: %s\nwant %s", text, want)
+	}
+	r.sent = hidden
+}
+
+// What can be done after a submission is said in fixed words, for every way
+// that it can end.
+func TestWhatASubmissionSaysOfItsRecovery(t *testing.T) {
+	lost := errors.New("REMOTE-TEXT")
+	for name, tc := range map[string]struct {
+		answer          func(r *recording, n int, usual forge.Receipt) (forge.Receipt, error)
+		result, stopped string
+		verification    string
+		recovery        []string
+	}{
+		"nothing took effect": {func(*recording, int, forge.Receipt) (forge.Receipt, error) {
+			return forge.Receipt{Effect: forge.Refused}, nil
+		},
+			"rejected", "rejected", "verified", []string{recoveryNothing}},
+		"no answer to the first": {func(*recording, int, forge.Receipt) (forge.Receipt, error) { return forge.Receipt{}, lost },
+			"uncertain", "uncertain", "unverified", []string{recoveryUncertain, recoveryUnverified}},
+		"no answer to the last": {func(_ *recording, n int, usual forge.Receipt) (forge.Receipt, error) {
+			if n == 2 {
+				return forge.Receipt{}, lost
+			}
+			return usual, nil
+		}, "uncertain", "uncertain", "unverified", []string{recoveryUncertain, recoveryUnverified}},
+		"it moved after the first": {func(r *recording, _ int, usual forge.Receipt) (forge.Receipt, error) {
+			r.source = strings.Repeat("c", 40)
+			return usual, nil
+		}, "partial", "moved", "changed", []string{recoveryPartial, recoveryChanged}},
+		"it moved after the last": {func(r *recording, n int, usual forge.Receipt) (forge.Receipt, error) {
+			if n == 2 {
+				r.source = strings.Repeat("c", 40)
+			}
+			return usual, nil
+		}, "published", "completed", "changed", []string{recoveryChanged}},
+	} {
+		r := &recording{}
+		r.answer = func(n int, usual forge.Receipt) (forge.Receipt, error) { return tc.answer(r, n, usual) }
+		g, dir := publisherOf(t, r)
+		id, plan := drafted(t, g)
+		text := succeeds(t, g, "submit_review", map[string]any{"review_id": id, "plan_id": plan})
+		out := submitted(t, text)
+		if out.Result != tc.result || out.Stopped != tc.stopped || out.Verification.Result != tc.verification || out.Recovery != strings.Join(tc.recovery, " ") || strings.Contains(text, "REMOTE") {
+			t.Errorf("%s: %s", name, text)
+		}
+		if tc.result != "uncertain" {
+			continue
+		}
+		// Another plan waits until the owner has found out, and is told of
+		// which submission and which step.
+		r.approved = false
+		id, _ = reviewOf(t, g)
+		succeeds(t, g, "set_draft", map[string]any{"review_id": id, "comments": []any{map[string]any{"body": "x"}}, "decision": "keep"})
+		_, step := recordedIn(t, dir)[0], len(r.sent)
+		want := textUnresolved + out.SubmissionID + ", step " + strconv.Itoa(step)
+		if got, failed := through(t, g, context.Background(), "submit_review", map[string]any{"review_id": id, "plan_id": planOf(t, g, id)}, nil, nil); !failed || got != want {
+			t.Errorf("%s, and another plan: %s", name, got)
+		}
+	}
+}
+
+// A caller that gives up during a publication is still answered with what
+// became of it, since that is recorded whether or not anybody hears it.
+func TestAPublicationStandsForACallerThatGaveUp(t *testing.T) {
+	for name, tc := range map[string]struct {
+		during  int // the step that is under way, and none
+		after   bool
+		sent    int
+		result  string
+		stopped string
+	}{
+		"during the first step": {during: 1, sent: 1, result: "partial", stopped: "cancelled"},
+		"during the last step":  {during: 2, sent: 2, result: "published", stopped: "completed"},
+		"when all is done":      {after: true, sent: 2, result: "published", stopped: "completed"},
+	} {
+		r := &recording{}
+		g, dir := publisherOf(t, r)
+		id, plan := drafted(t, g)
+		req := asked()
+		r.on = func(n int) {
+			if n == tc.during {
+				req.giveUp()
+			}
+		}
+		var after func()
+		if tc.after {
+			after = req.giveUp
+		}
+		text, failed := through(t, g, req, "submit_review", map[string]any{"review_id": id, "plan_id": plan}, nil, after)
+		if failed {
+			t.Fatalf("%s: %s", name, text)
+		}
+		out := submitted(t, text)
+		if h := recordedIn(t, dir); out.Result != tc.result || out.Stopped != tc.stopped || r.steps() != tc.sent || len(h) != 1 || string(h[0].Result()) != tc.result || h[0].Ended.IsZero() {
+			t.Errorf("%s: %s, and the journal has %+v", name, text, h)
+		}
+		// The review is closed with it.
+		again := submitted(t, succeeds(t, g, "submit_review", map[string]any{"review_id": id, "plan_id": plan}))
+		if !again.Replayed || again.SubmissionID != out.SubmissionID || r.steps() != tc.sent {
+			t.Errorf("%s, and again: %+v", name, again)
+		}
+	}
+	// Before anything was sent the call is cancelled as any other.
+	r := &recording{}
+	g, dir := publisherOf(t, r)
+	id, plan := drafted(t, g)
+	req := asked()
+	if text, failed := through(t, g, req, "submit_review", map[string]any{"review_id": id, "plan_id": plan}, req.giveUp, nil); !failed || text != saidCancelled || r.steps() != 0 || len(recordedIn(t, dir)) != 0 {
+		t.Errorf("given up before it: %s", text)
+	}
+}
+
+// leaving is the way of a client to a server, which a test can cut.
+type leaving struct {
+	mcp.Transport
+	conn mcp.Connection
+}
+
+func (l *leaving) Connect(ctx context.Context) (mcp.Connection, error) {
+	conn, err := l.Transport.Connect(ctx)
+	l.conn = conn
+	return conn, err
+}
+
+// The server ends while a step is under way: it is told to stop, or its
+// client goes. It waits for the answer to that step and records it, sends
+// nothing more, and only then returns.
+func TestTheServerWaitsForAStepThatWasSent(t *testing.T) {
+	for _, how := range []string{"it is told to stop", "the client goes"} {
+		t.Run(how, func(t *testing.T) {
+			r := &recording{}
+			o, dir := publishing(t, r)
+			entered, release := make(chan struct{}), make(chan struct{})
+			r.on = func(int) {
+				close(entered)
+				<-release
+			}
+			life, stop := context.WithCancel(context.Background())
+			defer stop()
+			serverSide, clientSide := mcp.NewInMemoryTransports()
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				run(life, o, serverSide)
+			}()
+			gone, leave := context.WithCancel(context.Background())
+			defer leave()
+			conn := &leaving{Transport: clientSide}
+			client := clientTo(t, conn)
+			call := func(tool string, arguments map[string]any) map[string]any {
+				t.Helper()
+				res, err := client.CallTool(gone, &mcp.CallToolParams{Name: tool, Arguments: arguments})
+				if err != nil || res.IsError {
+					t.Fatalf("%s: %+v, %v", tool, res, err)
+				}
+				return res.StructuredContent.(map[string]any)
+			}
+			opened := call("open_review", openTrial)
+			id := opened["review_id"].(string)
+			call("read_patch", map[string]any{"review_id": id, "file_id": opened["files"].([]any)[0].(map[string]any)["file_id"]})
+			call("list_threads", map[string]any{"review_id": id})
+			call("set_draft", draftFor(id, "first"))
+			plan := call("show_draft", map[string]any{"review_id": id})["plan_id"]
+			go client.CallTool(gone, &mcp.CallToolParams{Name: "submit_review", Arguments: map[string]any{"review_id": id, "plan_id": plan}})
+			soon(t, "the first step is under way", entered)
+
+			if how == "it is told to stop" {
+				stop()
+			} else {
+				conn.conn.Close()
+			}
+			select {
+			case <-ended:
+				t.Error("the server ended while a step was under way")
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(release)
+			soon(t, "the server ends", ended)
+			h := recordedIn(t, dir)
+			if len(h) != 1 || h[0].Stop != journal.StopCancelled || h[0].Steps[0] != (journal.Step{Outcome: journal.Confirmed, RemoteID: "1"}) || h[0].Steps[1].Outcome != journal.NotAttempted || r.steps() != 1 {
+				t.Errorf("the journal has %+v, and %d steps were sent", h, r.steps())
+			}
+		})
+	}
+}
+
+// The widest result that a submission can have fits an answer: as many steps
+// as a plan has, with the longest identities, and everything to say of them.
+func TestTheWidestSubmissionFits(t *testing.T) {
+	longest := strings.Repeat("<", 256)
+	all := []journal.Subject{journal.State, journal.Revisions, journal.Author, journal.Verdict, journal.Comparison, journal.Comments, journal.Outcomes}
+	made := review.Submission{Replayed: true, Submission: journal.Submission{
+		ID: "submission_" + strings.Repeat("f", 32), PlanID: strings.Repeat("f", review.PlanWidth), Stop: journal.StopUnreadable,
+		Verification: &journal.Verification{Result: journal.VerifiedChanged, Differs: all, Missing: all, Observed: &journal.Observed{Source: longest, Destination: longest, Base: longest, Verdict: forge.VerdictChangesRequested}},
+	}}
+	made.Plan.Mode = journal.Live
+	for range journal.MaxSteps {
+		made.Plan.Steps = append(made.Plan.Steps, forge.Step{Kind: forge.StepSummary})
+		made.Steps = append(made.Steps, journal.Step{Outcome: journal.NotAttempted, Reason: journal.InvalidReceipt, RemoteID: longest, Finding: journal.FoundNotPublished})
+	}
+	out := submissionOf(&review.Review{ID: "review_" + strings.Repeat("f", 32)}, made)
+	out.Recovery = strings.Join([]string{recoveryUncertain, recoveryPartial, recoveryNothing, recoveryChanged, recoveryUnverified, recoveryJournal}, " ")
+	_, size, err := result(out)
+	if err != nil || size > ownLimit {
+		t.Errorf("the widest submission takes %d bytes of %d (%v)", size, ownLimit, err)
+	}
+	t.Logf("the widest submission takes %d bytes of %d", size, ownLimit)
+	if !slices.Equal(all, out.Verification.Differs) {
+		t.Error("the result has not all of it")
+	}
+}

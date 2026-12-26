@@ -265,7 +265,7 @@ func (b *bench) kept() string { return b.vaults.tokens[b.location()] }
 func (b *bench) run(stdin string, args ...string) (code int, stdout, stderr string) {
 	b.t.Helper()
 	var out, errs bytes.Buffer
-	p := &program{stdin: strings.NewReader(stdin), stdout: &out, stderr: &errs, network: b.forge.Network, keychain: b.vaults.open}
+	p := &program{stdin: strings.NewReader(stdin), stdout: &out, stderr: &errs, network: b.forge.Network, keychain: b.vaults.open, journal: noJournal}
 	code = p.run(append(args, "--config", b.path))
 	stdout, stderr = out.String(), errs.String()
 	if testing.Verbose() {
@@ -726,7 +726,7 @@ func TestAuthAtTheSameMoment(t *testing.T) {
 			go func() {
 				defer done.Done()
 				var out, errs bytes.Buffer
-				p := &program{stdin: strings.NewReader(marker), stdout: &out, stderr: &errs, network: b.forge.Network, keychain: b.vaults.open}
+				p := &program{stdin: strings.NewReader(marker), stdout: &out, stderr: &errs, network: b.forge.Network, keychain: b.vaults.open, journal: noJournal}
 				codes[i] = p.run([]string{"auth", "--config", b.path})
 				stderrs[i] = errs.String()
 			}()

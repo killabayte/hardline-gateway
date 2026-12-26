@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/killabayte/hardline-gateway/internal/config"
+	"github.com/killabayte/hardline-gateway/internal/journal"
 	"github.com/killabayte/hardline-gateway/internal/mcpserver"
 	"github.com/killabayte/hardline-gateway/internal/review"
 )
@@ -111,6 +112,11 @@ func (s *session) refuses(what, tool string, arguments any, want string) {
 	}
 }
 
+// repeated is a result of submit_review as the next call has it.
+func repeated(first reply) string {
+	return strings.Replace(first.text, `"replayed":false`, `"replayed":true`, 1)
+}
+
 func submission(id, plan string) map[string]any {
 	return map[string]any{"review_id": id, "plan_id": plan}
 }
@@ -142,7 +148,7 @@ func TestTranscriptOfADraft(t *testing.T) {
 	}
 	plan := submission(id, text(t, shown.value, "plan_id"))
 	first := s.succeeds("submit_review", plan)
-	if again := s.succeeds("submit_review", plan); again.text != first.text {
+	if again := s.succeeds("submit_review", plan); again.text != repeated(first) {
 		t.Errorf("submitted again: %s\nfirst: %s", again.text, first.text)
 	}
 	s.recorded("testdata/transcript-draft.jsonl")
@@ -180,7 +186,9 @@ func TestAPreviewSaysWhatWouldBePublished(t *testing.T) {
 	for i, kind := range []string{"comment", "comment", "summary", "approve"} {
 		steps = append(steps, map[string]any{"step": i + 1, "kind": kind, "outcome": "simulated"})
 	}
-	if !equalJSON(submitted.value, map[string]any{"review_id": id, "plan_id": plan, "mode": "dry-run", "steps": steps}) {
+	if name := text(t, submitted.value, "submission_id"); !journal.ValidID(name) || !equalJSON(submitted.value, map[string]any{
+		"review_id": id, "submission_id": name, "plan_id": plan, "mode": "dry-run", "replayed": false, "result": "simulated", "stopped": "simulated", "steps": steps,
+	}) {
 		t.Errorf("submit_review says %s", submitted.text)
 	}
 	// The same preview from here on, marked as submitted.
@@ -342,7 +350,7 @@ func TestWhatADraftAsksOfTheForge(t *testing.T) {
 		if got := since(); !slices.Equal(got, want) {
 			t.Errorf("%s: the submission asked\n%s\nwant\n%s", decision, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
-		if again := s.succeeds("submit_review", submission(id, plan)); again.text != first.text {
+		if again := s.succeeds("submit_review", submission(id, plan)); again.text != repeated(first) {
 			t.Errorf("%s: submitted again: %s", decision, again.text)
 		}
 		s.refuses("another plan after it", "submit_review", submission(id, plan+"0"), saidSubmitted)

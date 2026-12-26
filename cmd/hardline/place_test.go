@@ -19,7 +19,7 @@ import (
 func (b *bench) at(path, stdin string, args ...string) (code int, stdout, stderr string) {
 	b.t.Helper()
 	var out, errs bytes.Buffer
-	p := &program{stdin: strings.NewReader(stdin), stdout: &out, stderr: &errs, network: b.forge.Network, keychain: b.vaults.open}
+	p := &program{stdin: strings.NewReader(stdin), stdout: &out, stderr: &errs, network: b.forge.Network, keychain: b.vaults.open, journal: noJournal}
 	code = p.run(append(args, "--config", path))
 	stdout, stderr = out.String(), errs.String()
 	for _, secret := range secrets {
