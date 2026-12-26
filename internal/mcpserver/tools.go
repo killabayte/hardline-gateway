@@ -105,16 +105,38 @@ func (t tool) schema() stdjson.RawMessage {
 func (t tool) handler(life context.Context) mcp.ToolHandler {
 	return func(called context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// The work has a context of the life of the server, so that it has
-		// ended when that life has, and not a moment later. The end of the
-		// call is carried over to it.
-		ctx, cancel := context.WithCancel(life)
-		defer cancel()
-		defer context.AfterFunc(called, cancel)()
-		if called.Err() != nil {
-			cancel()
-		}
+		// ended when that life has. The end of the call is carried over to
+		// it, for the work that waits: for its turn, for the Keychain, for
+		// the forge.
+		work, end := context.WithCancel(life)
+		defer end()
+		defer context.AfterFunc(called, end)()
+		ctx := &calling{Context: work, life: life, called: called, end: end}
 		return serve(ctx, req.Params.Arguments, t.required, t.optional, t.run), nil
 	}
+}
+
+// calling is the context of one call. It has ended when the life of the
+// server has, and when the call was given up.
+//
+// Those who wait learn of the end through Done. The end of the call reaches
+// them a moment late: another goroutine carries it over. Those who ask are
+// told at once. Err looks at the call and at the life themselves, so that
+// no page is recorded as delivered, no review is opened and nothing more is
+// asked of the forge for a caller that gave up a moment before.
+type calling struct {
+	context.Context // the context of the work
+	life, called    context.Context
+	end             context.CancelFunc
+}
+
+// Err reports whether the call has ended. Once it has, the work has ended
+// too, and Err says the same from then on.
+func (c *calling) Err() error {
+	if c.called.Err() != nil || c.life.Err() != nil {
+		c.end()
+	}
+	return c.Context.Err()
 }
 
 // open captures a change and makes a review of it. The review is open once

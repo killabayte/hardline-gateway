@@ -26,6 +26,9 @@ type held struct {
 	entered chan struct{} // closed when the call that is held has begun
 	release chan struct{} // closed to let it answer
 	once    sync.Once
+	// on, when set, runs in the middle of every call, with the kind of the
+	// call and its number, counted from one for each kind.
+	on func(at string, n int32)
 
 	connect, viewer, inspect, compare, threads atomic.Int32
 }
@@ -55,6 +58,9 @@ func holding(at string) *held {
 
 // hold keeps the first call of its kind, where that is the kind to keep.
 func (h *held) hold(at string, n int32) {
+	if h.on != nil {
+		h.on(at, n)
+	}
 	if h.at == at && n == 1 {
 		close(h.entered)
 		<-h.release
