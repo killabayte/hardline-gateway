@@ -73,3 +73,22 @@ func TestComplete(t *testing.T) {
 		}
 	}
 }
+
+// Each gap of a discussion has a text of its own, and a discussion is
+// complete when it has none. One of no comment is.
+func TestDiscussionGaps(t *testing.T) {
+	seen := map[string]bool{}
+	for _, gap := range []forge.DiscussionGap{forge.MoreComments, forge.DetachedReply} {
+		if text := gap.String(); text == "" || text == forge.DiscussionGap(0).String() || seen[text] {
+			t.Errorf("the gap %d has the text %q", gap, text)
+		} else {
+			seen[text] = true
+		}
+	}
+	if !(forge.ThreadSet{}).Complete() || !(forge.ThreadSet{Threads: []forge.Thread{{}}}).Complete() {
+		t.Error("a discussion without a gap is not complete")
+	}
+	if (forge.ThreadSet{Gaps: []forge.DiscussionGap{forge.MoreComments}}).Complete() || (forge.ThreadSet{Threads: []forge.Thread{{}}, Gaps: []forge.DiscussionGap{forge.DetachedReply}}).Complete() {
+		t.Error("a discussion with a gap is complete")
+	}
+}

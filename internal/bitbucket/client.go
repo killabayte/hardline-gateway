@@ -112,6 +112,7 @@ var (
 	changeRest     = regexp.MustCompile(`\Apullrequests/[1-9][0-9]{0,9}\z`)
 	commitRest     = regexp.MustCompile(`\Acommit/[0-9a-f]{7,40}\z`)
 	comparisonRest = regexp.MustCompile(`\A(diff|diffstat)/[0-9a-f]{40}\.\.[0-9a-f]{40}\z`)
+	commentsRest   = regexp.MustCompile(`\Apullrequests/[1-9][0-9]{0,9}/comments\z`)
 	// One parameter in the encoding that this package writes, and what it
 	// has to say once it is decoded: two branches by their exact names.
 	branchQuery  = regexp.MustCompile(`\Aq=([A-Za-z0-9._~+-]|%[0-9A-F]{2})+\z`)
@@ -160,7 +161,8 @@ func permitted(req *http.Request, repo *forge.Repo) bool {
 // permittedChange knows the requests for the changes of one repository. The
 // pull request and a commit are asked for by the name: their answers say
 // which repository they are of. What says nothing of its repository is
-// asked for by the identity.
+// asked for by the identity: the branches, a comparison and the comments of
+// a pull request.
 func permittedChange(u *url.URL, repo forge.Repo) bool {
 	if rest, ok := strings.CutPrefix(u.Path, byName(repo)); ok {
 		return u.RawQuery == "" && (changeRest.MatchString(rest) || commitRest.MatchString(rest))
@@ -172,6 +174,9 @@ func permittedChange(u *url.URL, repo forge.Repo) bool {
 	case rest == "refs/branches":
 		filter, err := url.QueryUnescape(strings.TrimPrefix(u.RawQuery, "q="))
 		return err == nil && branchQuery.MatchString(u.RawQuery) && branchFilter.MatchString(filter)
+	case commentsRest.MatchString(rest):
+		// The first page of the discussion, of the one size, and no other.
+		return u.RawQuery == commentsQuery
 	default:
 		return comparisonRest.MatchString(rest) && u.RawQuery == "topic=true"
 	}

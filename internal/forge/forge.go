@@ -47,9 +47,25 @@ type Pin struct {
 	Base string
 }
 
+// Account is one account as an answer of the provider names it. A part that
+// is empty is not known: nothing is made up for it.
+type Account struct {
+	ID   string // the provider's stable identity of the account
+	Name string // the name that the account shows, which is its owner's text
+}
+
+// Meta is what a change says of itself. It is the text of its author: data,
+// and no part of the pin.
+type Meta struct {
+	Title       string
+	Description string
+	Author      Account
+}
+
 // State is what the provider says of a change now.
 type State struct {
-	Pin Pin
+	Pin  Pin
+	Meta Meta
 }
 
 // Status is what happened to one file.
@@ -138,6 +154,99 @@ func (c Comparison) Complete() bool {
 	}
 	return true
 }
+
+// Comment is one comment of the discussion of a change. Its texts are those
+// of other people: data.
+type Comment struct {
+	// ID is the provider's own identifier of the comment, and Parent that
+	// of the comment that it answers. Parent is empty for a comment that
+	// answers none.
+	ID     string
+	Parent string
+	Author Account
+	// Body is the text as it was typed. A deleted comment has none.
+	Body string
+	// The times as the provider writes them. Empty: not known.
+	Created string
+	Updated string
+	Deleted bool
+	// Pending: the comment is part of a review that is not published yet.
+	Pending bool
+	// Inline is the place in the difference that the comment is about, as
+	// the provider gives it. Nil for a comment on the change as a whole.
+	Inline *Inline
+}
+
+// Inline is the place of a comment as the provider gives it. It is data:
+// nothing here says that the place exists in the captured difference.
+type Inline struct {
+	Path string
+	// The line in the old and in the new version of the file, and where a
+	// comment on several lines begins in each. Nil: not given.
+	From      *int64
+	To        *int64
+	StartFrom *int64
+	StartTo   *int64
+}
+
+// Resolution says whether a thread is settled.
+type Resolution string
+
+const (
+	ThreadResolved   Resolution = "resolved"
+	ThreadUnresolved Resolution = "unresolved"
+	// ThreadUnknown: the comment that carries the resolution of the thread
+	// was not captured.
+	ThreadUnknown Resolution = "unknown"
+)
+
+// Thread is one comment that answers none, and every comment that answers
+// it or one of its answers.
+type Thread struct {
+	// Comments has the first comment of the thread first, and the others in
+	// the order of the provider.
+	Comments []Comment
+	// Detached: the first comment answers a comment that was not captured,
+	// so the thread is a part of one whose beginning is missing.
+	Detached   bool
+	Resolution Resolution
+}
+
+// DiscussionGap is one reason why the captured discussion is not all of it.
+// A discussion with a gap can be read and answered. The change cannot be
+// approved on it.
+type DiscussionGap int
+
+const (
+	_ DiscussionGap = iota
+	// MoreComments: the provider has more comments than were read.
+	MoreComments
+	// DetachedReply: a comment answers one that was not captured.
+	DetachedReply
+)
+
+func (g DiscussionGap) String() string {
+	switch g {
+	case MoreComments:
+		return "more comments at the provider"
+	case DetachedReply:
+		return "a reply without its parent"
+	default:
+		return "unknown gap"
+	}
+}
+
+// ThreadSet is the captured discussion of a change, in the order of the
+// provider. It is what was there when it was read: no revision pins it.
+type ThreadSet struct {
+	Threads []Thread
+	// Gaps has each reason once, in the order of their declaration.
+	Gaps []DiscussionGap
+}
+
+// Complete reports whether the discussion was captured whole, as far as the
+// provider says.
+func (t ThreadSet) Complete() bool { return len(t.Gaps) == 0 }
 
 // Reason is why a capture was refused.
 type Reason int

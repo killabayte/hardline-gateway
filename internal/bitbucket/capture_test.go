@@ -89,6 +89,7 @@ func newScene(t *testing.T, data string) *scene {
 	s.set(s.branches(sourceBranch, targetBranch), ok(branchesJSON(branchJSON(sourceBranch, s.source, repoID), branchJSON(targetBranch, s.target, repoID))))
 	s.set(s.diffstat(), ok(read(".diffstat.json")))
 	s.set(s.diff(), plain(read(".diff")))
+	s.set(s.comments("7"), ok(commentsJSON()))
 	return s
 }
 
@@ -144,6 +145,9 @@ func (s *scene) diffstat() string {
 func (s *scene) diff() string {
 	return byIdentity + "diff/" + s.source + ".." + s.target + "?topic=true"
 }
+func (s *scene) comments(id string) string {
+	return byIdentity + "pullrequests/" + id + "/comments?pagelen=100"
+}
 func (s *scene) branches(a, b string) string {
 	return byIdentity + "refs/branches?q=" + url.QueryEscape(`name = "`+a+`" OR name = "`+b+`"`)
 }
@@ -154,7 +158,7 @@ func (s *scene) inspection() []string {
 }
 
 func (s *scene) capture() []string {
-	return slices.Concat(s.inspection(), []string{s.diffstat(), s.diff()}, s.inspection())
+	return slices.Concat(s.inspection(), []string{s.diffstat(), s.diff(), s.comments("7")}, s.inspection())
 }
 
 func (s *scene) targets() []string {
@@ -194,6 +198,12 @@ func commitJSON(hash, repository string) string {
 
 func branchJSON(name, hash, repository string) string {
 	return `{"type": "branch", "name": ` + quote(name) + `, "target": {"type": "commit", "hash": "` + hash + `", "message": "` + remote + `", "repository": {"type": "repository", "uuid": "` + repository + `"}}}`
+}
+
+// commentsJSON is a first page of comments that says of itself that it is
+// the whole list.
+func commentsJSON(comments ...string) string {
+	return `{"pagelen": 100, "page": 1, "size": ` + strconv.Itoa(len(comments)) + `, "values": [` + strings.Join(comments, ",") + `]}`
 }
 
 func branchesJSON(branches ...string) string {
@@ -252,8 +262,9 @@ func TestCaptureOfACompleteComparison(t *testing.T) {
 		t.Error("the patches together are not the diff that was served")
 	}
 
-	// Ten requests, in this order: the change before, its difference, the
-	// change after. The revision with the changes comes first.
+	// Eleven requests, in this order: the change before, its difference,
+	// its discussion, the change after. The revision with the changes comes
+	// first.
 	if got := s.targets(); !slices.Equal(got, s.capture()) {
 		t.Errorf("the requests were\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(s.capture(), "\n"))
 	}
@@ -272,7 +283,7 @@ func TestCaptureOfACompleteComparison(t *testing.T) {
 			t.Errorf("request %d has Accept %q and User-Agent %q", i+1, r.Header.Get("Accept"), r.Header.Get("User-Agent"))
 		}
 	}
-	onlyOrigin(t, s.fixture, 10)
+	onlyOrigin(t, s.fixture, 11)
 }
 
 // What cannot be read whole is said per file. The capture stands.
@@ -298,7 +309,7 @@ func TestCaptureReportsGaps(t *testing.T) {
 			t.Errorf("%q has the gaps %v, want %v", path, file.Gaps, want[path])
 		}
 	}
-	onlyOrigin(t, s.fixture, 10)
+	onlyOrigin(t, s.fixture, 11)
 }
 
 // An identifier that is not the number of a pull request never becomes a
@@ -876,6 +887,8 @@ func TestGuardOfAChange(t *testing.T) {
 		byIdentity + "refs/branches?q=" + url.QueryEscape(`name = "a\"b\\c&d" OR name = "e f"`),
 		byIdentity + "diff/" + full + ".." + second + "?topic=true",
 		byIdentity + "diffstat/" + full + ".." + second + "?topic=true",
+		byIdentity + "pullrequests/1/comments?pagelen=100",
+		byIdentity + "pullrequests/9999999999/comments?pagelen=100",
 	}
 	for _, target := range permitted {
 		if !bitbucket.PermittedFor(request(target, nil), bound) {
@@ -937,6 +950,40 @@ func TestGuardOfAChange(t *testing.T) {
 		byItsName + "pullrequests/1?fields=%2Breviewers",
 		byItsName + "pullrequests/1%2Fdiff",
 		byItsName + "pullrequests/x",
+		// The comments: the first page of the one size, by the identity.
+		byItsName + "pullrequests/1/comments?pagelen=100",
+		byIdentity + "pullrequests/1/comments",
+		byIdentity + "pullrequests/1/comments?",
+		byIdentity + "pullrequests/1/comments?pagelen=10",
+		byIdentity + "pullrequests/1/comments?pagelen=1000",
+		byIdentity + "pullrequests/1/comments?pagelen=100&pagelen=100",
+		byIdentity + "pullrequests/1/comments?pagelen=100&page=2",
+		byIdentity + "pullrequests/1/comments?page=2&pagelen=100",
+		byIdentity + "pullrequests/1/comments?page=2",
+		byIdentity + "pullrequests/1/comments?pagelen=100&q=x",
+		byIdentity + "pullrequests/1/comments?pagelen=100&sort=-created_on",
+		byIdentity + "pullrequests/1/comments?PAGELEN=100",
+		byIdentity + "pullrequests/1/comments?pagelen=100#x",
+		byIdentity + "pullrequests/1/comments?pagelen=%3100",
+		byIdentity + "pullrequests/1/comments/?pagelen=100",
+		byIdentity + "pullrequests/1/comments/5?pagelen=100",
+		byIdentity + "pullrequests/1/comments/5",
+		byIdentity + "pullrequests/1/comments/5/resolve?pagelen=100",
+		byIdentity + "pullrequests/1/comment?pagelen=100",
+		byIdentity + "pullrequests/1/%63omments?pagelen=100",
+		byIdentity + "pullrequests/1%2Fcomments?pagelen=100",
+		byIdentity + "pullrequests/1/tasks?pagelen=100",
+		byIdentity + "pullrequests/1/activity?pagelen=100",
+		byIdentity + "pullrequests/0/comments?pagelen=100",
+		byIdentity + "pullrequests/01/comments?pagelen=100",
+		byIdentity + "pullrequests/12345678901/comments?pagelen=100",
+		byIdentity + "pullrequests/x/comments?pagelen=100",
+		byIdentity + "pullrequests//comments?pagelen=100",
+		byIdentity + "pullrequests/comments?pagelen=100",
+		byIdentity + "pullrequests/1/../2/comments?pagelen=100",
+		"/2.0/repositories/workspace/%7B99999999-8888-7777-6666-555555555555%7D/pullrequests/1/comments?pagelen=100",
+		"/2.0/repositories/another/%7Baaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee%7D/pullrequests/1/comments?pagelen=100",
+		"/2.0/repositories/workspace/%7B" + upper + "%7D/pullrequests/1/comments?pagelen=100",
 		// The commit.
 		byItsName + "commit/abcdef",
 		byItsName + "commit/" + full + "0",
@@ -1006,6 +1053,21 @@ func TestGuardOfAChange(t *testing.T) {
 			t.Errorf("permitted: %s", what)
 		}
 	}
+	// The same holds for the comments, which nothing may be written to.
+	talk := byIdentity + "pullrequests/1/comments?pagelen=100"
+	for what, req := range map[string]*http.Request{
+		"a new comment":  request(talk, func(r *http.Request) { r.Method = "POST" }),
+		"a comment sent": request(talk, func(r *http.Request) { r.Body = io.NopCloser(strings.NewReader(`{"content": {"raw": "x"}}`)) }),
+		"a deletion":     request(talk, func(r *http.Request) { r.Method = "DELETE" }),
+		"another host":   request(talk, func(r *http.Request) { r.URL.Host = "elsewhere.example" }),
+		"another path spelled otherwise": request(talk, func(r *http.Request) {
+			r.URL.RawPath = strings.Replace(r.URL.EscapedPath(), "comments", "%63omments", 1)
+		}),
+	} {
+		if bitbucket.PermittedFor(req, bound) {
+			t.Errorf("permitted: %s", what)
+		}
+	}
 }
 
 // The braces of an identity leave in one spelling.
@@ -1049,61 +1111,61 @@ func TestCaptureRefusesAChangeThatMoved(t *testing.T) {
 			short, full := s.moveSource()
 			s.each(s.pull("7"), then(first(s), ok(pullJSON(7, "OPEN", side(repoID, sourceBranch, short), side(repoID, targetBranch, s.short)))))
 			s.each(s.branches(sourceBranch, targetBranch), then(tipsOf(sourceBranch, s.source, s.target), tipsOf(sourceBranch, full, s.target)))
-		}, forge.Moved, 0, 10},
+		}, forge.Moved, 0, 11},
 		"the destination moved": {"complete", func(s *scene) {
 			short, full := s.moveSource()
 			s.each(s.pull("7"), then(first(s), ok(pullJSON(7, "OPEN", side(repoID, sourceBranch, s.shortSource), side(repoID, targetBranch, short)))))
 			s.each(s.branches(sourceBranch, targetBranch), then(tipsOf(sourceBranch, s.source, s.target), tipsOf(sourceBranch, s.source, full)))
-		}, forge.Moved, 0, 10},
+		}, forge.Moved, 0, 11},
 		"the source comes from another branch": {"complete", func(s *scene) {
 			s.each(s.pull("7"), then(first(s), ok(pullJSON(7, "OPEN", side(repoID, "feature/two", s.shortSource), side(repoID, targetBranch, s.short)))))
 			s.set(s.branches("feature/two", targetBranch), tipsOf("feature/two", s.source, s.target))
-		}, forge.Moved, 0, 10},
+		}, forge.Moved, 0, 11},
 		"the destination is another branch": {"complete", func(s *scene) {
 			s.each(s.pull("7"), then(first(s), ok(pullJSON(7, "OPEN", side(repoID, sourceBranch, s.shortSource), side(repoID, "develop", s.short)))))
 			s.set(s.branches(sourceBranch, "develop"), ok(branchesJSON(branchJSON(sourceBranch, s.source, repoID), branchJSON("develop", s.target, repoID))))
-		}, forge.Moved, 0, 10},
+		}, forge.Moved, 0, 11},
 		// The pull request names the same twelve characters, and the forge
 		// has another commit for them by now.
 		"the same abbreviation, another commit": {"complete", func(s *scene) {
 			twin := s.shortSource + strings.Repeat("0", 28)
 			s.each(s.commit(s.shortSource), then(ok(commitJSON(s.source, repoID)), ok(commitJSON(twin, repoID))))
 			s.each(s.branches(sourceBranch, targetBranch), then(tipsOf(sourceBranch, s.source, s.target), tipsOf(sourceBranch, twin, s.target)))
-		}, forge.Moved, 0, 10},
+		}, forge.Moved, 0, 11},
 		"the same abbreviation, the branch elsewhere": {"complete", func(s *scene) {
 			twin := s.shortSource + strings.Repeat("0", 28)
 			s.each(s.branches(sourceBranch, targetBranch), then(tipsOf(sourceBranch, s.source, s.target), tipsOf(sourceBranch, twin, s.target)))
-		}, forge.Unresolved, 0, 10},
+		}, forge.Unresolved, 0, 11},
 		// A change that fails the second time keeps the reason of that.
 		"merged meanwhile": {"complete", func(s *scene) {
 			s.each(s.pull("7"), then(first(s), ok(pullJSON(7, "MERGED", side(repoID, sourceBranch, s.shortSource), side(repoID, targetBranch, s.short)))))
-		}, forge.NotOpen, 0, 7},
+		}, forge.NotOpen, 0, 8},
 		"declined meanwhile": {"complete", func(s *scene) {
 			s.each(s.pull("7"), then(first(s), ok(pullJSON(7, "DECLINED", side(repoID, sourceBranch, s.shortSource), side(repoID, targetBranch, s.short)))))
-		}, forge.NotOpen, 0, 7},
+		}, forge.NotOpen, 0, 8},
 		"the name leads elsewhere meanwhile": {"complete", func(s *scene) {
 			s.each(s.pull("7"), then(first(s), ok(pullJSON(7, "OPEN", side(other, sourceBranch, s.shortSource), side(other, targetBranch, s.short)))))
-		}, forge.WrongRepository, 0, 7},
+		}, forge.WrongRepository, 0, 8},
 		"the source is elsewhere meanwhile": {"complete", func(s *scene) {
 			s.each(s.pull("7"), then(first(s), ok(pullJSON(7, "OPEN", side(other, sourceBranch, s.shortSource), side(repoID, targetBranch, s.short)))))
-		}, forge.ForeignSource, 0, 7},
-		"gone meanwhile":            {"complete", func(s *scene) { s.each(s.pull("7"), then(first(s), status(404))) }, forge.Unavailable, bitbucket.NotFound, 7},
-		"the forge fails meanwhile": {"complete", func(s *scene) { s.each(s.pull("7"), then(first(s), status(500))) }, forge.Unavailable, bitbucket.Status, 7},
+		}, forge.ForeignSource, 0, 8},
+		"gone meanwhile":            {"complete", func(s *scene) { s.each(s.pull("7"), then(first(s), status(404))) }, forge.Unavailable, bitbucket.NotFound, 8},
+		"the forge fails meanwhile": {"complete", func(s *scene) { s.each(s.pull("7"), then(first(s), status(500))) }, forge.Unavailable, bitbucket.Status, 8},
 		"the commit is gone meanwhile": {"complete", func(s *scene) {
 			s.each(s.commit(s.short), then(ok(commitJSON(s.target, repoID)), status(404)))
-		}, forge.Unresolved, bitbucket.NotFound, 9},
+		}, forge.Unresolved, bitbucket.NotFound, 10},
 		"the branch is gone meanwhile": {"complete", func(s *scene) {
 			s.each(s.branches(sourceBranch, targetBranch), then(tipsOf(sourceBranch, s.source, s.target), ok(branchesJSON(branchJSON(targetBranch, s.target, repoID)))))
-		}, forge.Unresolved, 0, 10},
+		}, forge.Unresolved, 0, 11},
 		// A comparison with gaps is no more of a capture than a whole one.
 		"moved after a comparison with gaps": {"gaps", func(s *scene) {
 			short, full := s.moveSource()
 			s.each(s.pull("7"), then(first(s), ok(pullJSON(7, "OPEN", side(repoID, sourceBranch, short), side(repoID, targetBranch, s.short)))))
 			s.each(s.branches(sourceBranch, targetBranch), then(tipsOf(sourceBranch, s.source, s.target), tipsOf(sourceBranch, full, s.target)))
-		}, forge.Moved, 0, 10},
+		}, forge.Moved, 0, 11},
 		"merged after a comparison with gaps": {"gaps", func(s *scene) {
 			s.each(s.pull("7"), then(first(s), ok(pullJSON(7, "MERGED", side(repoID, sourceBranch, s.shortSource), side(repoID, targetBranch, s.short)))))
-		}, forge.NotOpen, 0, 7},
+		}, forge.NotOpen, 0, 8},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newScene(t, tc.data)
@@ -1132,8 +1194,8 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 		}
 		onlyOrigin(t, s.fixture, 0)
 	})
-	// After each of the ten requests in turn.
-	for after := 1; after <= 10; after++ {
+	// After each of the eleven requests in turn.
+	for after := 1; after <= 11; after++ {
 		t.Run(fmt.Sprintf("after request %d", after), func(t *testing.T) {
 			s := newScene(t, "complete")
 			ctx, cancel := context.WithCancel(context.Background())
@@ -1142,7 +1204,7 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 			// How often the target has been asked for when it is that
 			// request: the change is read twice.
 			nth := 1
-			if after > 6 {
+			if after > 7 {
 				nth = 2
 			}
 			previous := s.answers[target]

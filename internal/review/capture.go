@@ -15,27 +15,38 @@ type Source interface {
 	Inspect(ctx context.Context, change forge.ChangeRef) (forge.State, error)
 	// Compare returns the difference of a pin.
 	Compare(ctx context.Context, pin forge.Pin) (forge.Comparison, error)
+	// Threads returns the discussion of the change as it is now.
+	Threads(ctx context.Context, change forge.ChangeRef) (forge.ThreadSet, error)
 }
 
 // Captured is the input of one review. It does not change afterwards.
 type Captured struct {
-	Pin        forge.Pin
+	Pin forge.Pin
+	// Meta is what the change said of itself at the second inspection.
+	Meta       forge.Meta
 	Comparison forge.Comparison
+	// Discussion is what was there between the two inspections. The pin
+	// says nothing of it: a comment may come or go while the revisions stay.
+	Discussion forge.ThreadSet
 }
 
 // Capture takes the change as it is now.
 //
-// The change is inspected before and after its difference is read, and each
-// time its revisions are resolved anew. The capture stands only when the two
-// pins are equal in everything: then what was read between them is the
-// difference of that pin. A capture that failed or moved gives nothing, also
-// when its difference was read whole.
+// The change is inspected before and after its difference and its discussion
+// are read, and each time its revisions are resolved anew. The capture stands
+// only when the two pins are equal in everything: then the difference that
+// was read between them is that of the pin. A capture that failed or moved
+// gives nothing, also when everything in between was read whole.
 func Capture(ctx context.Context, from Source, change forge.ChangeRef) (Captured, error) {
 	before, err := from.Inspect(ctx, change)
 	if err != nil {
 		return Captured{}, err
 	}
 	comparison, err := from.Compare(ctx, before.Pin)
+	if err != nil {
+		return Captured{}, err
+	}
+	discussion, err := from.Threads(ctx, change)
 	if err != nil {
 		return Captured{}, err
 	}
@@ -52,5 +63,5 @@ func Capture(ctx context.Context, from Source, change forge.ChangeRef) (Captured
 	if err := ctx.Err(); err != nil {
 		return Captured{}, &forge.Refusal{Reason: forge.Unavailable, Cause: err}
 	}
-	return Captured{Pin: before.Pin, Comparison: comparison}, nil
+	return Captured{Pin: before.Pin, Meta: after.Meta, Comparison: comparison, Discussion: discussion}, nil
 }
