@@ -79,9 +79,9 @@ func (h *held) Viewer(context.Context) (string, error) {
 
 func (h *held) Reader(forge.Repo) (review.Source, error) { return h, nil }
 
-func (h *held) Inspect(_ context.Context, change forge.ChangeRef) (forge.State, error) {
+func (h *held) Inspect(_ context.Context, change forge.ChangeRef, _ string) (forge.State, error) {
 	h.hold("the change", h.inspect.Add(1))
-	return forge.State{Pin: forge.Pin{
+	return forge.State{Verdict: forge.VerdictNone, Meta: forge.Meta{Author: forge.Account{ID: "{99999999-8888-7777-6666-555555555555}"}}, Pin: forge.Pin{
 		Repo: change.Repo, Change: change.Change,
 		Source: strings.Repeat("a", 40), Destination: strings.Repeat("b", 40),
 		SourceBranch: "feature", TargetBranch: "main",
@@ -94,7 +94,7 @@ func (h *held) Compare(context.Context, forge.Pin) (forge.Comparison, error) {
 }
 
 func (h *held) Threads(context.Context, forge.ChangeRef) (forge.ThreadSet, error) {
-	h.threads.Add(1)
+	h.hold("the discussion", h.threads.Add(1))
 	return forge.ThreadSet{}, nil
 }
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/killabayte/hardline-gateway/internal/bitbucket"
 	"github.com/killabayte/hardline-gateway/internal/config"
 	"github.com/killabayte/hardline-gateway/internal/forge"
 	"github.com/killabayte/hardline-gateway/internal/review"
@@ -36,7 +37,7 @@ func (s still) Compare(context.Context, forge.Pin) (forge.Comparison, error) {
 	return forge.Comparison{Files: s.files}, nil
 }
 
-func (s still) Inspect(_ context.Context, change forge.ChangeRef) (forge.State, error) {
+func (s still) Inspect(_ context.Context, change forge.ChangeRef, _ string) (forge.State, error) {
 	return forge.State{Pin: forge.Pin{
 		Repo: change.Repo, Change: change.Change,
 		Source: strings.Repeat("a", 40), Destination: strings.Repeat("b", 40),
@@ -67,7 +68,7 @@ func boundConfig(t *testing.T) *config.Config {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.json")
 	content := `{"account": {"provider": "bitbucket-cloud", "actor_id": "` + testActor + `", "credential": "keychain"},
-		"repositories": {"trial": {"repository": "workspace/disposable-repo", "repository_id": "` + testRepo + `", "mode": "dry-run", "allow": ["comment"], "disclosure": true}}}`
+		"repositories": {"trial": {"repository": "workspace/disposable-repo", "repository_id": "` + testRepo + `", "mode": "dry-run", "allow": ["comment", "approve"], "disclosure": true}}}`
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func gatewayFor(t *testing.T, life context.Context, checked chan<- struct{}, con
 		}
 		return true
 	}
-	g, err := newGateway(life, Options{Version: "test", Config: boundConfig(t), ValidChange: valid, Connect: connect}, rand.Reader)
+	g, err := newGateway(life, Options{Version: "test", Config: boundConfig(t), ValidChange: valid, Plan: bitbucket.Plan, Connect: connect}, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

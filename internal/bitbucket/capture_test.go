@@ -188,8 +188,15 @@ func side(repository, branch, hash string) string {
 func pullJSON(id int, state, source, destination string) string {
 	return `{"type": "pullrequest", "id": ` + strconv.Itoa(id) + `, "title": "` + remote + `", "description": "` + remote + `", "state": "` + state + `",
 		"author": {"type": "user", "display_name": "` + remote + `", "uuid": "` + actor + `"},
+		"participants": [` + participantJSON(other, "REVIEWER", true, `"approved"`) + `], "reviewers": [{"type": "user", "uuid": "` + other + `"}],
 		"source": ` + source + `, "destination": ` + destination + `,
 		"links": {"diff": {"href": "https://elsewhere.example/` + remote + `"}, "self": {"href": "https://elsewhere.example/` + remote + `"}}}`
+}
+
+// participantJSON is one participant of a pull request as the forge writes
+// it. state is a text in quotes, or null.
+func participantJSON(uuid, role string, approved bool, state string) string {
+	return `{"type": "participant", "user": {"type": "user", "display_name": "` + remote + `", "uuid": "` + uuid + `"}, "role": "` + role + `", "approved": ` + strconv.FormatBool(approved) + `, "state": ` + state + `, "participated_on": null}`
 }
 
 func commitJSON(hash, repository string) string {
@@ -244,7 +251,7 @@ func cause(err error) bitbucket.Kind {
 // One capture, request by request.
 func TestCaptureOfACompleteComparison(t *testing.T) {
 	s := newScene(t, "complete")
-	captured, err := review.Capture(context.Background(), s.client, s.change())
+	captured, err := review.Capture(context.Background(), s.client, s.change(), actor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +296,7 @@ func TestCaptureOfACompleteComparison(t *testing.T) {
 // What cannot be read whole is said per file. The capture stands.
 func TestCaptureReportsGaps(t *testing.T) {
 	s := newScene(t, "gaps")
-	captured, err := review.Capture(context.Background(), s.client, s.change())
+	captured, err := review.Capture(context.Background(), s.client, s.change(), actor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +327,7 @@ func TestInspectRefusesAnIdentifierThatIsNone(t *testing.T) {
 		"", "0", "00", "07", "+7", "-7", "7.0", "7e0", "0x7", "seven", "12345678901", " 7", "7 ", "7\n", "\t7",
 		"７", "٧", "७", "7/..", "7/diff", "7?fields=x", "7#x", "7%2F", "../7", "7/../../../user", "{7}",
 	} {
-		state, err := s.client.Inspect(context.Background(), forge.ChangeRef{Repo: bound, Change: bad})
+		state, err := s.client.Inspect(context.Background(), forge.ChangeRef{Repo: bound, Change: bad}, actor)
 		if why(t, err) != forge.InvalidChange || state != (forge.State{}) {
 			t.Errorf("Inspect(%q) = %+v, %v; want the refusal of the identifier", bad, state, err)
 		}
@@ -328,7 +335,7 @@ func TestInspectRefusesAnIdentifierThatIsNone(t *testing.T) {
 	onlyOrigin(t, s.fixture, 0)
 
 	// The longest number is one. The forge has no such pull request.
-	_, err := s.client.Inspect(context.Background(), forge.ChangeRef{Repo: bound, Change: "9999999999"})
+	_, err := s.client.Inspect(context.Background(), forge.ChangeRef{Repo: bound, Change: "9999999999"}, actor)
 	if why(t, err) != forge.Unavailable || cause(err) != bitbucket.NotFound || !slices.Equal(s.targets(), []string{s.pull("9999999999")}) {
 		t.Errorf("Inspect of the longest number: %v after %v", err, s.targets())
 	}
@@ -567,7 +574,7 @@ func TestInspectRefuses(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newScene(t, "complete")
 			tc.change(s)
-			state, err := s.client.Inspect(context.Background(), s.change())
+			state, err := s.client.Inspect(context.Background(), s.change(), actor)
 			if got := why(t, err); got != tc.want || cause(err) != tc.cause || state != (forge.State{}) {
 				t.Errorf("Inspect = %+v, reason %d, cause %d (%v); want the reason %d and the cause %d", state, got, cause(err), err, tc.want, tc.cause)
 			}
@@ -585,7 +592,7 @@ func TestInspectRefuses(t *testing.T) {
 func TestInspectResolves(t *testing.T) {
 	t.Run("each side by its abbreviation", func(t *testing.T) {
 		s := newScene(t, "complete")
-		state, err := s.client.Inspect(context.Background(), s.change())
+		state, err := s.client.Inspect(context.Background(), s.change(), actor)
 		if err != nil || state.Pin != s.pin() {
 			t.Fatalf("Inspect = %+v, %v; want %+v", state, err, s.pin())
 		}
@@ -599,7 +606,7 @@ func TestInspectResolves(t *testing.T) {
 	t.Run("full revisions in the pull request", func(t *testing.T) {
 		s := newScene(t, "complete")
 		s.set(s.pull("7"), ok(pullJSON(7, "OPEN", side(repoID, sourceBranch, s.source), side(repoID, targetBranch, s.target))))
-		state, err := s.client.Inspect(context.Background(), s.change())
+		state, err := s.client.Inspect(context.Background(), s.change(), actor)
 		if err != nil || state.Pin != s.pin() {
 			t.Fatalf("Inspect = %+v, %v", state, err)
 		}
@@ -613,7 +620,7 @@ func TestInspectResolves(t *testing.T) {
 			s := newScene(t, "complete")
 			s.set(s.pull("7"), ok(pullJSON(7, "OPEN", side(repoID, sourceBranch, s.source[:n]), side(repoID, targetBranch, s.short))))
 			s.set(s.commit(s.source[:n]), ok(commitJSON(s.source, repoID)))
-			if state, err := s.client.Inspect(context.Background(), s.change()); err != nil || state.Pin != s.pin() {
+			if state, err := s.client.Inspect(context.Background(), s.change(), actor); err != nil || state.Pin != s.pin() {
 				t.Errorf("%d characters: %+v, %v", n, state, err)
 			}
 		}
@@ -624,7 +631,7 @@ func TestInspectResolves(t *testing.T) {
 		s.set(s.pull("7"), ok(pullJSON(7, "OPEN", side(upper, sourceBranch, s.shortSource), side(upper, targetBranch, s.short))))
 		s.set(s.commit(s.shortSource), ok(commitJSON(s.source, upper)))
 		s.set(s.branches(sourceBranch, targetBranch), ok(branchesJSON(branchJSON(targetBranch, s.target, upper), branchJSON(sourceBranch, s.source, upper))))
-		if state, err := s.client.Inspect(context.Background(), s.change()); err != nil || state.Pin != s.pin() {
+		if state, err := s.client.Inspect(context.Background(), s.change(), actor); err != nil || state.Pin != s.pin() {
 			t.Errorf("Inspect = %+v, %v", state, err)
 		}
 	})
@@ -639,7 +646,7 @@ func TestInspectResolves(t *testing.T) {
 			escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(branch)
 			asked := s.branches(escaped, targetBranch)
 			s.set(asked, ok(branchesJSON(branchJSON(branch, s.source, repoID), branchJSON(targetBranch, s.target, repoID))))
-			state, err := s.client.Inspect(context.Background(), s.change())
+			state, err := s.client.Inspect(context.Background(), s.change(), actor)
 			if err != nil || state.Pin.SourceBranch != branch || state.Pin.TargetBranch != targetBranch {
 				t.Errorf("%q: %+v, %v", branch, state.Pin, err)
 				continue
@@ -819,7 +826,7 @@ func TestOnlyTheRepositoryOfTheClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	for who, client := range map[string]*bitbucket.Client{"a client of no repository": unscoped, "a client of another identity": elsewhere, "a client of another name": renamed} {
-		state, err := client.Inspect(ctx, s.change())
+		state, err := client.Inspect(ctx, s.change(), actor)
 		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Destination || state != (forge.State{}) {
 			t.Errorf("%s: Inspect = %+v, %v", who, state, err)
 		}
@@ -847,7 +854,7 @@ func TestOnlyTheRepositoryOfTheClient(t *testing.T) {
 			t.Errorf("%s: Compare = %+v, %v", what, comparison, err)
 		}
 	}
-	if _, err := s.client.Inspect(ctx, forge.ChangeRef{Repo: forge.Repo{Name: name, ID: other}, Change: "7"}); why(t, err) != forge.Unavailable || cause(err) != bitbucket.Destination {
+	if _, err := s.client.Inspect(ctx, forge.ChangeRef{Repo: forge.Repo{Name: name, ID: other}, Change: "7"}, actor); why(t, err) != forge.Unavailable || cause(err) != bitbucket.Destination {
 		t.Errorf("Inspect for another identity: %v", err)
 	}
 	onlyOrigin(t, s.fixture, 0)
@@ -1170,7 +1177,7 @@ func TestCaptureRefusesAChangeThatMoved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newScene(t, tc.data)
 			tc.change(s)
-			captured, err := review.Capture(context.Background(), s.client, s.change())
+			captured, err := review.Capture(context.Background(), s.client, s.change(), actor)
 			if got := why(t, err); got != tc.want || cause(err) != tc.cause {
 				t.Errorf("Capture: reason %d, cause %d (%v); want the reason %d and the cause %d", got, cause(err), err, tc.want, tc.cause)
 			}
@@ -1188,7 +1195,7 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 		s := newScene(t, "complete")
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		captured, err := review.Capture(ctx, s.client, s.change())
+		captured, err := review.Capture(ctx, s.client, s.change(), actor)
 		if why(t, err) != forge.Unavailable || !errors.Is(err, context.Canceled) || captured.Comparison.Files != nil {
 			t.Errorf("Capture = %v", err)
 		}
@@ -1220,7 +1227,7 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 				}
 				return r
 			})
-			captured, err := review.Capture(ctx, s.client, s.change())
+			captured, err := review.Capture(ctx, s.client, s.change(), actor)
 			if why(t, err) != forge.Unavailable || !errors.Is(err, context.Canceled) || captured.Pin != (forge.Pin{}) || captured.Comparison.Files != nil {
 				t.Errorf("Capture = %+v, %v", captured.Pin, err)
 			}
@@ -1240,7 +1247,7 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 			cancel()
 			<-r.Context().Done()
 		}})
-		captured, err := review.Capture(ctx, s.client, s.change())
+		captured, err := review.Capture(ctx, s.client, s.change(), actor)
 		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Interrupted || !errors.Is(err, context.Canceled) || captured.Comparison.Files != nil {
 			t.Errorf("Capture = %v", err)
 		}
@@ -1260,7 +1267,7 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 			cancel(own)
 			<-r.Context().Done()
 		}})
-		captured, err := review.Capture(ctx, s.client, s.change())
+		captured, err := review.Capture(ctx, s.client, s.change(), actor)
 		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Interrupted || !errors.Is(err, context.Canceled) || errors.Is(err, own) || captured.Comparison.Files != nil {
 			t.Errorf("Capture = %v", err)
 		}
@@ -1275,7 +1282,7 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 			cancel(own)
 			<-r.Context().Done()
 		}})
-		captured, err := review.Capture(ctx, s.client, s.change())
+		captured, err := review.Capture(ctx, s.client, s.change(), actor)
 		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Interrupted || !errors.Is(err, context.Canceled) || errors.Is(err, own) || captured.Comparison.Files != nil {
 			t.Errorf("Capture = %v", err)
 		}
@@ -1292,7 +1299,7 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 			cancel(own)
 			<-r.Context().Done()
 		}})
-		captured, err := review.Capture(ctx, s.client, s.change())
+		captured, err := review.Capture(ctx, s.client, s.change(), actor)
 		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Interrupted || !errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, own) || captured.Comparison.Files != nil {
 			t.Errorf("Capture = %v", err)
 		}
@@ -1310,7 +1317,7 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 			cancel(own)
 			<-r.Context().Done()
 		}})
-		captured, err := review.Capture(ctx, s.client, s.change())
+		captured, err := review.Capture(ctx, s.client, s.change(), actor)
 		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Interrupted || !errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, own) || captured.Comparison.Files != nil {
 			t.Errorf("Capture = %v", err)
 		}
@@ -1322,7 +1329,7 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 		s.set(s.diffstat(), reply{serve: func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }})
 		ctx, cancel := context.WithTimeoutCause(context.Background(), time.Second, own)
 		defer cancel()
-		captured, err := review.Capture(ctx, s.client, s.change())
+		captured, err := review.Capture(ctx, s.client, s.change(), actor)
 		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Timeout || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, own) || captured.Comparison.Files != nil {
 			t.Errorf("Capture = %v", err)
 		}
@@ -1334,7 +1341,7 @@ func TestCaptureThatIsInterrupted(t *testing.T) {
 		// Long enough for the four requests before it on a slow machine.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		captured, err := review.Capture(ctx, s.client, s.change())
+		captured, err := review.Capture(ctx, s.client, s.change(), actor)
 		if why(t, err) != forge.Unavailable || cause(err) != bitbucket.Timeout || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || captured.Comparison.Files != nil {
 			t.Errorf("Capture = %v", err)
 		}
@@ -1386,7 +1393,7 @@ func TestRefusalsSayNothingOfTheForge(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newScene(t, "complete")
 			change(s)
-			captured, err := review.Capture(context.Background(), s.client, s.change())
+			captured, err := review.Capture(context.Background(), s.client, s.change(), actor)
 			if err == nil || captured.Comparison.Files != nil {
 				t.Fatal("the capture stands")
 			}

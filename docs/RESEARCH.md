@@ -69,6 +69,17 @@ The discussion is read from one request, `GET pullrequests/{id}/comments?pagelen
 | `parent.id` names a comment of the same pull request. | A parent that is not in the page makes a fragment. A comment whose `pullrequest.id` is another one refuses the capture. |
 | `summary.raw` of a pull request is its description as written, and `description` is the same text where `summary` is missing. | A pull request with neither is handed out with an empty description. |
 
+### What the verdict of the owner assumes
+
+The verdict that the bound account has given on a pull request is read from the member `participants` of `GET pullrequests/{id}`, in the form of the same API description. No answer about a real pull request was read, so this is **unverified** as well.
+
+| Assumption | If it does not hold |
+| --- | --- |
+| The answer for one pull request holds `participants`, also where the list is empty. | A pull request without the list, or with null in its place, cannot be opened. |
+| Every entry has `user.uuid`, `approved` and `state`, with null for no verdict. | The capture is refused as malformed. |
+| `state` and `approved` agree. | The capture is refused as malformed. |
+| The list is complete: every account that has given a verdict is in it. | **Not noticed.** An earlier verdict of the owner that the list leaves out reads as none. |
+
 ## Other providers
 
 None of these is built. They show that the review contract must not assume Bitbucket's shape. All three are from documentation and untested.

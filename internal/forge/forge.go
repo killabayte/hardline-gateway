@@ -62,10 +62,23 @@ type Meta struct {
 	Author      Account
 }
 
+// Verdict is what one account has said of a change: nothing, that it
+// approves, or that it asks for changes.
+type Verdict string
+
+const (
+	VerdictNone             Verdict = "none"
+	VerdictApproved         Verdict = "approved"
+	VerdictChangesRequested Verdict = "changes_requested"
+)
+
 // State is what the provider says of a change now.
 type State struct {
 	Pin  Pin
 	Meta Meta
+	// Verdict is that of the account that the change was inspected for. What
+	// other accounts have said stays in the adapter.
+	Verdict Verdict
 }
 
 // Status is what happened to one file.
@@ -248,6 +261,47 @@ type ThreadSet struct {
 // provider says.
 func (t ThreadSet) Complete() bool { return len(t.Gaps) == 0 }
 
+// Decision is what a draft wants the owner's verdict to become.
+type Decision string
+
+const (
+	// Keep leaves the verdict as it is.
+	Keep    Decision = "keep"
+	Approve Decision = "approve"
+)
+
+// Draft is what a review wants to publish on a change. Its texts are the
+// ones that are published, word for word.
+type Draft struct {
+	// Comments are comments on the change as a whole.
+	Comments []string
+	// Summary is the comment that explains the decision. Empty: none.
+	Summary  string
+	Decision Decision
+}
+
+// StepKind says what one step of a publication does.
+type StepKind string
+
+const (
+	StepComment StepKind = "comment"
+	// StepSummary publishes the summary. A provider may have nothing but a
+	// comment for it.
+	StepSummary StepKind = "summary"
+	StepApprove StepKind = "approve"
+)
+
+// Step is one operation of a publication. Two steps are equal when they do
+// the same in the same place.
+type Step struct {
+	Kind StepKind
+	// On is the change that the step is about.
+	On ChangeRef
+	// Body is the text that is published. A step that publishes none has
+	// none.
+	Body string
+}
+
 // Reason is why a capture was refused.
 type Reason int
 
@@ -277,6 +331,9 @@ const (
 	Ambiguous
 	// Unavailable: the provider could not be read. The cause says why.
 	Unavailable
+	// Unsupported: a draft asks for something that the provider, or this
+	// release of its adapter, does not do.
+	Unsupported
 )
 
 // Refusal is the failure of a capture. Its text is one of a fixed set and
@@ -335,6 +392,8 @@ func (r Reason) text() string {
 		return "a patch fits more than one changed file"
 	case Unavailable:
 		return "the forge could not be read"
+	case Unsupported:
+		return "the draft asks for something that this release does not do at the forge"
 	default:
 		return "the capture was refused"
 	}

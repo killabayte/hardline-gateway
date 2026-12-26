@@ -13,7 +13,7 @@ import (
 func TestRefusalTexts(t *testing.T) {
 	reasons := []forge.Reason{
 		forge.InvalidChange, forge.NotOpen, forge.ForeignSource, forge.WrongRepository, forge.Unresolved, forge.Moved,
-		forge.ManyPages, forge.TooLarge, forge.Malformed, forge.Inconsistent, forge.Ambiguous, forge.Unavailable,
+		forge.ManyPages, forge.TooLarge, forge.Malformed, forge.Inconsistent, forge.Ambiguous, forge.Unavailable, forge.Unsupported,
 	}
 	unknown := (&forge.Refusal{}).Error()
 	seen := map[string]forge.Reason{}
@@ -30,8 +30,8 @@ func TestRefusalTexts(t *testing.T) {
 			t.Errorf("with a cause: %q", got)
 		}
 	}
-	if len(seen) != 12 {
-		t.Errorf("%d reasons with a text, want 12", len(seen))
+	if len(seen) != 13 {
+		t.Errorf("%d reasons with a text, want 13", len(seen))
 	}
 }
 

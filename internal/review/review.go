@@ -2,7 +2,9 @@ package review
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"slices"
 	"sync"
 	"unicode/utf8"
 
@@ -103,6 +105,10 @@ type Review struct {
 	DescriptionCut bool
 	Author         forge.Account
 	AuthorCut      bool
+	// Actor is the identity of the account that the review is made as, and
+	// Verdict what that account had said of the change when it was captured.
+	Actor   string
+	Verdict forge.Verdict
 	// Files has every changed file, in the order of the provider.
 	Files []*File
 
@@ -122,6 +128,45 @@ type Review struct {
 
 	mu       sync.Mutex
 	talkRead []bool
+
+	// terms are what the review was opened under, and talkPrint is a digest
+	// of the discussion as the provider gave it, uncut.
+	terms     Terms
+	talkPrint [sha256.Size]byte
+
+	// desk guards what follows, see Begin.
+	desk  sync.Mutex
+	draft forge.Draft
+	// current is the preview of the draft that may be submitted. Nil: none
+	// was handed over since the draft was replaced.
+	current *Preview
+	// submission is what became of the review once it was submitted.
+	submission *Submission
+}
+
+// Authorship says whether the account that a review is made as wrote the
+// change.
+type Authorship int
+
+const (
+	// AuthorUnknown: the provider did not say who wrote the change, by an
+	// identity. It may be anybody.
+	AuthorUnknown Authorship = iota
+	AuthorOther
+	AuthorSelf
+)
+
+// Authorship compares the identities. A name says nothing: anybody can show
+// any name.
+func (r *Review) Authorship() Authorship {
+	switch {
+	case r.Author.ID == "" || r.Actor == "":
+		return AuthorUnknown
+	case r.Author.ID == r.Actor:
+		return AuthorSelf
+	default:
+		return AuthorOther
+	}
 }
 
 // Discussion says what was captured of the discussion and how much of that
@@ -266,7 +311,7 @@ func (r *Review) coverage(file *File, page, talk int) Coverage {
 			c.PatchesDelivered++
 		}
 	}
-	c.Discussion = Discussion{Gaps: r.gaps, Cut: r.cut, Pages: len(r.talk)}
+	c.Discussion = Discussion{Gaps: slices.Clone(r.gaps), Cut: r.cut, Pages: len(r.talk)}
 	for i, read := range r.talkRead {
 		if read || i == talk {
 			c.Discussion.Delivered++

@@ -267,7 +267,7 @@ func TestThreadsRefuseAnAnswerThatIsNone(t *testing.T) {
 			onlyOrigin(t, s.fixture, 1)
 			// And a capture with such a discussion gives nothing, with the
 			// patches read whole.
-			captured, err := review.Capture(context.Background(), s.client, s.change())
+			captured, err := review.Capture(context.Background(), s.client, s.change(), actor)
 			if why(t, err) != forge.Malformed || captured.Pin != (forge.Pin{}) || captured.Comparison.Files != nil {
 				t.Errorf("Capture = %+v, %v", captured.Pin, err)
 			}
@@ -307,7 +307,7 @@ func TestThreadsThatCannotBeRead(t *testing.T) {
 			}
 			onlyOrigin(t, s.fixture, 1)
 			// The capture ends there: the change is not inspected again.
-			captured, err := review.Capture(context.Background(), s.client, s.change())
+			captured, err := review.Capture(context.Background(), s.client, s.change(), actor)
 			if got := why(t, err); got != tc.want || cause(err) != tc.cause || captured.Pin != (forge.Pin{}) || captured.Comparison.Files != nil {
 				t.Errorf("Capture = %+v: reason %d, cause %d (%v)", captured.Pin, got, cause(err), err)
 			}
@@ -390,7 +390,7 @@ func TestThreadsSendOneRequest(t *testing.T) {
 // is needed.
 func TestInspectReadsWhatTheChangeSays(t *testing.T) {
 	pull := func(members string) string {
-		s := `{"type": "pullrequest", "id": 7, "state": "OPEN", ` + members
+		s := `{"type": "pullrequest", "id": 7, "state": "OPEN", "participants": [], ` + members
 		return s + `"source": ` + side(repoID, sourceBranch, "a826c0c0b4a8") + `, "destination": ` + side(repoID, targetBranch, "8c9322eacdd7") + `}`
 	}
 	for name, tc := range map[string]struct {
@@ -414,7 +414,7 @@ func TestInspectReadsWhatTheChangeSays(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newScene(t, "complete")
 			s.set(s.pull("7"), ok(pull(tc.members)))
-			state, err := s.client.Inspect(context.Background(), s.change())
+			state, err := s.client.Inspect(context.Background(), s.change(), actor)
 			if err != nil || state.Meta != tc.want || state.Pin != s.pin() {
 				t.Errorf("Inspect = %+v, %v; want %+v", state, err, tc.want)
 			}
@@ -433,7 +433,7 @@ func TestInspectReadsWhatTheChangeSays(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newScene(t, "complete")
 			s.set(s.pull("7"), ok(pull(members)))
-			state, err := s.client.Inspect(context.Background(), s.change())
+			state, err := s.client.Inspect(context.Background(), s.change(), actor)
 			if why(t, err) != forge.Malformed || state != (forge.State{}) {
 				t.Errorf("Inspect = %+v, %v", state, err)
 			}
@@ -447,12 +447,12 @@ func TestInspectReadsWhatTheChangeSays(t *testing.T) {
 func TestCaptureTakesWhatTheChangeSaysAtTheEnd(t *testing.T) {
 	s := newScene(t, "complete")
 	pull := func(title string) reply {
-		return ok(`{"type": "pullrequest", "id": 7, "state": "OPEN", "title": "` + title + `", "summary": {"raw": "about ` + title + `"}, "author": {"uuid": "` + actor + `", "display_name": "Someone"},
+		return ok(`{"type": "pullrequest", "id": 7, "state": "OPEN", "participants": [], "title": "` + title + `", "summary": {"raw": "about ` + title + `"}, "author": {"uuid": "` + actor + `", "display_name": "Someone"},
 			"source": ` + side(repoID, sourceBranch, s.shortSource) + `, "destination": ` + side(repoID, targetBranch, s.short) + `}`)
 	}
 	s.each(s.pull("7"), then(pull("before"), pull("after")))
 	s.set(s.comments("7"), ok(commentsJSON(said(1, ""), said(2, answers(1)))))
-	captured, err := review.Capture(context.Background(), s.client, s.change())
+	captured, err := review.Capture(context.Background(), s.client, s.change(), actor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,4 +466,96 @@ func TestCaptureTakesWhatTheChangeSaysAtTheEnd(t *testing.T) {
 	if got := s.targets(); !slices.Equal(got, s.capture()) {
 		t.Errorf("the requests were\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(s.capture(), "\n"))
 	}
+}
+
+// The verdict of the account that a pull request is inspected for is read
+// from the list of its participants. The list has to be there and sound as a
+// whole: what it leaves open is no verdict of "none".
+func TestInspectReadsTheVerdictOfTheActor(t *testing.T) {
+	pull := func(members string) string {
+		return `{"type": "pullrequest", "id": 7, "state": "OPEN", ` + members + `"source": ` + side(repoID, sourceBranch, "a826c0c0b4a8") + `, "destination": ` + side(repoID, targetBranch, "8c9322eacdd7") + `}`
+	}
+	participants := func(entries ...string) string {
+		return `"participants": [` + strings.Join(entries, ", ") + `], `
+	}
+	mine := func(approved bool, state string) string {
+		return participantJSON(actor, "PARTICIPANT", approved, state)
+	}
+	third := "{99999999-8888-7777-6666-444444444444}"
+	for name, tc := range map[string]struct {
+		members string
+		want    forge.Verdict
+	}{
+		"nobody has to do with it":        {participants(), forge.VerdictNone},
+		"others alone":                    {participants(participantJSON(other, "REVIEWER", true, `"approved"`), participantJSON(third, "REVIEWER", false, `"changes_requested"`)), forge.VerdictNone},
+		"the actor without a verdict":     {participants(mine(false, `null`)), forge.VerdictNone},
+		"the actor has approved":          {participants(mine(true, `"approved"`)), forge.VerdictApproved},
+		"the actor asks for changes":      {participants(mine(false, `"changes_requested"`)), forge.VerdictChangesRequested},
+		"the actor as a reviewer":         {participants(participantJSON(actor, "REVIEWER", true, `"approved"`)), forge.VerdictApproved},
+		"the actor in capitals":           {participants(participantJSON(strings.ToUpper(actor), "REVIEWER", true, `"approved"`)), forge.VerdictApproved},
+		"the actor between others":        {participants(participantJSON(other, "REVIEWER", true, `"approved"`), mine(false, `"changes_requested"`), participantJSON(third, "REVIEWER", false, `null`)), forge.VerdictChangesRequested},
+		"a state written with an escape":  {participants(mine(true, `"\u0061pproved"`)), forge.VerdictApproved},
+		"no role and no name":             {participants(`{"user": {"uuid": "` + actor + `"}, "approved": true, "state": "approved"}`), forge.VerdictApproved},
+		"members that Hardline knows not": {participants(`{"user": {"uuid": "` + actor + `", "kind": "x"}, "approved": false, "state": null, "more": [1]}`), forge.VerdictNone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScene(t, "complete")
+			s.set(s.pull("7"), ok(pull(tc.members)))
+			state, err := s.client.Inspect(context.Background(), s.change(), actor)
+			if err != nil || state.Verdict != tc.want || state.Pin != s.pin() {
+				t.Errorf("Inspect = %+v, %v; want the verdict %q", state, err, tc.want)
+			}
+		})
+	}
+	user := `"user": {"uuid": "` + actor + `"}`
+	for name, members := range map[string]string{
+		"no list":                           ``,
+		"a list that is null":               `"participants": null, `,
+		"a list that is an object":          `"participants": {}, `,
+		"an entry that is null":             participants(`null`),
+		"an entry that is text":             participants(`"` + actor + `"`),
+		"an entry of nothing":               participants(`{}`),
+		"no user":                           participants(`{"approved": false, "state": null}`),
+		"a user that is null":               participants(`{"user": null, "approved": false, "state": null}`),
+		"a user without an identity":        participants(`{"user": {"display_name": "Someone"}, "approved": false, "state": null}`),
+		"an identity that is none":          participants(participantJSON("someone", "REVIEWER", false, `null`)),
+		"no word on the approval":           participants(`{` + user + `, "state": "approved"}`),
+		"an approval that is null":          participants(`{` + user + `, "approved": null, "state": null}`),
+		"an approval that is text":          participants(`{` + user + `, "approved": "true", "state": "approved"}`),
+		"no state":                          participants(`{` + user + `, "approved": false}`),
+		"no state of an approval":           participants(`{` + user + `, "approved": true}`),
+		"a state that is a number":          participants(mine(false, `0`)),
+		"a state that is false":             participants(mine(false, `false`)),
+		"an empty state":                    participants(mine(false, `""`)),
+		"a state that Hardline knows not":   participants(mine(false, `"undecided"`)),
+		"a state in capitals":               participants(mine(true, `"APPROVED"`)),
+		"approved by the state alone":       participants(mine(false, `"approved"`)),
+		"approved by the member alone":      participants(mine(true, `null`)),
+		"approved and asking for changes":   participants(mine(true, `"changes_requested"`)),
+		"the actor twice":                   participants(mine(false, `null`), mine(true, `"approved"`)),
+		"the actor twice, once in capitals": participants(mine(true, `"approved"`), participantJSON(strings.ToUpper(actor), "REVIEWER", true, `"approved"`)),
+		"another account twice":             participants(participantJSON(other, "REVIEWER", false, `null`), participantJSON(other, "REVIEWER", false, `null`)),
+		"another account contradicts":       participants(mine(false, `null`), participantJSON(other, "REVIEWER", true, `null`)),
+		"the state twice":                   participants(`{` + user + `, "approved": false, "state": "approved", "state": null}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScene(t, "complete")
+			s.set(s.pull("7"), ok(pull(members)))
+			state, err := s.client.Inspect(context.Background(), s.change(), actor)
+			if why(t, err) != forge.Malformed || state != (forge.State{}) {
+				t.Errorf("Inspect = %+v, %v", state, err)
+			}
+			onlyOrigin(t, s.fixture, 1)
+		})
+	}
+	// For no account there is no verdict, and nothing is asked. Another
+	// spelling than that of the adapter is none: the core compares the actor
+	// with the author by the text.
+	s := newScene(t, "complete")
+	for _, nobody := range []string{"", "someone", strings.Trim(actor, "{}"), strings.ToUpper(actor)} {
+		if state, err := s.client.Inspect(context.Background(), s.change(), nobody); why(t, err) != forge.Unavailable || cause(err) != bitbucket.Destination || state != (forge.State{}) {
+			t.Errorf("for %q: Inspect = %+v, %v", nobody, state, err)
+		}
+	}
+	onlyOrigin(t, s.fixture, 0)
 }

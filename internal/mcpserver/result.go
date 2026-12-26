@@ -37,6 +37,23 @@ const (
 	textManyFiles         = "the change has more files than this release reviews"
 	textWide              = "the review is larger than one answer of this release may be"
 	textResultWide        = "the answer is larger than one answer of this release may be. Nothing was recorded as delivered"
+
+	textBusy            = "another call works with the draft of this review. This one changed nothing"
+	textPlacedComment   = "anchor_id and reply_to are not supported in this release. Every comment is a general one. The draft was not changed"
+	textLaterDecision   = "this decision is not supported in this release, which takes keep and approve. The draft was not changed"
+	textDraftText       = "a text of the draft shows nothing, has more than 4096 bytes or holds a character that is none. The draft was not changed"
+	textDraftCount      = "a draft has at most ten comments, the summary included. The draft was not changed"
+	textDraftWide       = "the preview of this draft would be larger than one answer of this release may be. The draft was not changed. Write shorter texts"
+	textSubmitted       = "this review was submitted. It takes no other draft and no other plan. Open a fresh review"
+	textNotCurrent      = "this is not the plan of the current preview of the review. Call show_draft and submit the plan_id that it returns"
+	textLive            = "the repository is in live mode, and this release publishes nothing. Nothing was sent"
+	textConfiguration   = "the configuration could not be read, so nothing was submitted. The owner runs: hardline doctor"
+	textTerms           = "the configuration is not the one that this review was opened under, so nothing was submitted. The owner starts the MCP server again, and a fresh review has to be opened there"
+	textPinMoved        = "the pull request moved since it was captured, so nothing was submitted. Open a fresh review"
+	textAuthorMoved     = "the forge names another author of the pull request than when it was captured, so nothing was submitted. Open a fresh review"
+	textVerdictMoved    = "the verdict of the owner on the pull request is another one than when it was captured, so nothing was submitted. Open a fresh review"
+	textDiscussionMoved = "the discussion of the pull request is not the one that was captured, or could not be read whole, so nothing was submitted. An approval needs the discussion that was read. Open a fresh review"
+	textPolicy          = "the policy refuses this plan by now, so nothing was submitted. Call show_draft, which says why"
 )
 
 // said is a failure that a tool reports in words of this package.
@@ -50,6 +67,9 @@ func (s said) Error() string { return string(s) }
 func textOf(err error) string {
 	var own said
 	var refusal *forge.Refusal
+	if text := draftText(err); text != "" {
+		return text
+	}
 	switch {
 	case errors.As(err, &own):
 		return string(own)
@@ -148,18 +168,24 @@ func arguments(raw []byte, required, optional []string) (map[string]string, bool
 	return out, true
 }
 
-// serve answers one call of a tool.
-//
-// The result is made whole and measured before anything is recorded: the
-// delivery of a page, or a review as open. That is settled last, when the
-// result is within its limit and the caller has not given up, and it is
-// settled as not handed over for every call that ends otherwise.
+// serve answers one call of a tool whose arguments are all texts.
 func serve(ctx context.Context, raw []byte, required, optional []string, run func(context.Context, map[string]string) (answer, error)) *mcp.CallToolResult {
 	args, ok := arguments(raw, required, optional)
 	if !ok {
 		return failure(textArguments)
 	}
-	made, err := run(ctx, args)
+	return respond(ctx, func() (answer, error) { return run(ctx, args) })
+}
+
+// respond does the work of one call and makes the result of it.
+//
+// The result is made whole and measured before anything is recorded: the
+// delivery of a page, a review as open, a draft, a preview or a submission.
+// That is settled last, when the
+// result is within its limit and the caller has not given up, and it is
+// settled as not handed over for every call that ends otherwise.
+func respond(ctx context.Context, run func() (answer, error)) *mcp.CallToolResult {
+	made, err := run()
 	if err != nil {
 		return failure(textOf(err))
 	}

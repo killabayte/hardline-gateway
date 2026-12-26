@@ -1,6 +1,6 @@
 # System design
 
-**Status** · Settled design of the first release. No code exists yet. The [roadmap](ROADMAP.md) lists the work, [ADR 0002](adr/0002-personal-review-gateway.md) gives the reasons.
+**Status** · Settled design of the first release, built issue by issue. [What is implemented now](#what-is-implemented-now) says how far it is. The [roadmap](ROADMAP.md) lists the work, [ADR 0002](adr/0002-personal-review-gateway.md) gives the reasons.
 
 Hardline is one local program. An agent talks to it over MCP. It talks to the forge as the owner. It makes no model calls.
 
@@ -121,19 +121,25 @@ New review operations arrive as typed parts of the draft. There will not be one 
 
 ### What is implemented now
 
-The table and the list above are the contract of the release. Three of the tools exist: `open_review`, `read_patch` and `list_threads`. They read. Nothing can be drafted or published yet.
+The table and the list above are the contract of the release. The six tools of the MVP exist. Three read a review: `open_review`, `read_patch` and `list_threads`. Three prepare what is said of it: `set_draft`, `show_draft` and `submit_review`. A submission is simulated. Nothing can be published yet: the transport sends no request but a GET without a body.
 
 | Part of the contract | Now | Supplied by |
 | --- | --- | --- |
 | `open_review`: review handle, repository alias, name and bound identity, change, the two full revisions, the two branch names, the comparison semantics, title, description and author as data, the identity of the bound account, the file inventory, coverage | Yes | |
-| `open_review`: capabilities, mode, the actor's current verdict, participants | No | Issue #6 |
+| `open_review`: the mode and the configured grants of the repository, the actor's current verdict, whether the change is the actor's own | Yes | |
+| `open_review`: the participants of the pull request | Not handed out | |
 | `read_patch`: the patch of one file, page by page | Yes | |
 | `read_patch`: anchor IDs | No | Issue #11 |
 | `list_threads`: the comments thread after thread, with a handle for each comment, the handle of its thread and of the comment that it answers, the resolution of the thread | Yes | |
 | A tool that accepts a comment handle, to reply | No | Issue #11 |
-| `set_draft`, `show_draft`, `submit_review` | No | Issues #6, #7 and #8 |
+| `set_draft`: general comments, a summary, and `keep` or `approve` | Yes | |
+| `set_draft`: `anchor_id` and `reply_to` | Refused by name | Issue #11 |
+| `set_draft`: the four other decisions | Refused by name | Issue #10 and later |
+| `show_draft`: effects with their rendered text, destination, actor, expected verdict, mode, policy, coverage, `plan_id` | Yes | |
+| `submit_review` in dry-run | Yes, kept in the memory of the process | The journal: issue #7 |
+| `submit_review` in live mode | Refused | Issues #7 and #8 |
 
-**Arguments.** Every argument is a string. A call with a member that the tool does not take, a member twice, a null or another type is refused with one fixed sentence that repeats nothing of the call. An omitted `cursor` asks for the first page. An empty one is no cursor.
+**Arguments.** Every argument is a string, but for the `comments` of `set_draft`: a list of objects with the one member `body`. A call with a member that the tool does not take, a member twice, a null or another type, at whatever level, is refused with one fixed sentence that repeats nothing of the call. What a later release will take is refused by a sentence of its own. An omitted `cursor` asks for the first page. An empty one is no cursor.
 
 **Results.** A successful call carries its result twice, as structured content and as the same JSON in one text. There is no prose. A failed call is a tool result marked as an error with one text, and every such text is written in this program: it repeats no argument and nothing that the forge sent. Of the cause of a failed request it says only what the adapter itself wrote, such as the class of an HTTP status.
 
@@ -157,6 +163,8 @@ The table and the list above are the contract of the release. Three of the tools
 | Comment texts of one page of the discussion | 16 KiB | The next page. |
 | Text of one comment | 8 KiB | Cut, marked, and a gap of the discussion for good. |
 | Title, description, a name | 1 KiB, 8 KiB, 256 bytes | Cut and marked. No gap. |
+| Drafts | One for each open review, of at most ten texts, with a preview that fits one result | `set_draft` is refused, and the draft before stays. |
+| One text of a draft, before the footer | 4 KiB | The same. |
 
 The limit of a result is measured on the result as the SDK writes it, less 1 KiB that is kept for what the SDK adds to every result of its own: the name and the version of the server, and the type of the result. A build whose name and version take more than half of that room, as they are encoded, does not serve. Text that takes much room in JSON therefore gets shorter pages: a page is as long as fits beside the largest coverage summary that there can be.
 
@@ -166,7 +174,7 @@ One capture runs at a time: a second `open_review` waits, and the open reviews s
 
 **Stopping.** When the server is told to stop, every call that is under way is given up with it, whatever the client does: nothing more is asked of the forge, a capture that waits for its turn does not begin, the cutting of pages stops, and no review is opened. The SDK would let such calls run to their end and wait for them. A caller that gives up its own call is treated the same.
 
-**The account.** Starting the server and listing its tools read no token and send nothing. The first `open_review` that passes the local checks, which are the alias, the bindings and the form of the change identifier, reads the token and asks the forge whose it is. A token of the bound account is kept, with its connection, for the life of the process. A token of another account refuses every later `open_review` until the server is started again. A check that failed for another reason is not remembered and not repeated within the call. Reading pages never touches the token or the forge. The configuration is read once, when the server starts. After `hardline auth` has bound an account or a repository, the server has to be started again, and the diagnostic for an unbound one says so.
+**The account.** Starting the server and listing its tools read no token and send nothing. The first `open_review` that passes the local checks, which are the alias, the bindings and the form of the change identifier, reads the token and asks the forge whose it is. A token of the bound account is kept, with its connection, for the life of the process. A token of another account refuses every later `open_review` until the server is started again. A check that failed for another reason is not remembered and not repeated within the call. Reading pages, drafting and previewing never touch the token or the forge. A submission uses the connection that was verified. The server goes by the configuration that it read when it started, and reads the file again only to check, before a submission, that it still says the same. After `hardline auth` has bound an account or a repository, the server has to be started again, and the diagnostic for an unbound one says so.
 
 ## Coverage
 
@@ -180,7 +188,7 @@ An approval needs the complete inventory of changed files, complete supported pa
 
 Hardline can establish delivery. It cannot establish comprehension.
 
-Every successful result of the three tools carries a summary of coverage: the number of listed files, the number of files with a gap, the number of files whose pages were all delivered, the handles of the files with a page still unread, whether the discussion was captured whole and why not, its pages delivered and in all, and `coverage_complete`. A file without pages is in neither the delivered count nor the unread list. Its gaps account for it. A file is unread until the last of its pages was delivered.
+Every successful result of the three reading tools and of `show_draft` carries a summary of coverage: the number of listed files, the number of files with a gap, the number of files whose pages were all delivered, the handles of the files with a page still unread, whether the discussion was captured whole and why not, its pages delivered and in all, and `coverage_complete`. A file without pages is in neither the delivered count nor the unread list. Its gaps account for it. A file is unread until the last of its pages was delivered.
 
 ```text
 coverage_complete =
@@ -203,7 +211,7 @@ coverage_complete =
 
 What was captured never changes. What was delivered is kept beside it, for each review alone, and the summary is worked out from the two whenever it is asked for. There is no stored answer that could go stale. A page counts as delivered when its result was built, found within the limit of a result and handed to the protocol layer for a caller that still waits, by a server that was not told to stop. A call that failed, was given up or made too large a result delivers nothing, and the same holds for a new review: it is held only when its result was handed over. The summary in a result counts the page of that result. Reading a page again changes nothing. The guarantee ends at the handover: whether the client received, kept or understood the page is outside it.
 
-`coverage_complete` is a fact about reading. It is not a permission. The policy of a later issue asks for it among its own conditions.
+`coverage_complete` is a fact about reading. It is not a permission. The [policy](#what-the-policy-answers) asks for it among its own conditions.
 
 Capture refuses to start a review when a full, immutable revision identity or a consistent comparison cannot be established. An abbreviated revision is acceptable only as input to an unambiguous resolution. A change that moves during capture is refused. Capture compares the inventory of changed files against the patch evidence it obtained and reports every detected omission explicitly.
 
@@ -211,7 +219,7 @@ The first release handles a proposed change whose source and destination are the
 
 ### Capture on Bitbucket Cloud
 
-A capture is four steps: the pull request is inspected, its comparison is read, its discussion is read, and the pull request is inspected again. It stands only when both inspections give the same pin. The title, the description and the author are those of the second inspection. A second inspection that fails keeps its own reason, so a pull request that was merged meanwhile is reported as not open and not as moved. A capture that failed or moved gives nothing, also when its comparison was read whole.
+A capture is four steps: the pull request is inspected, its comparison is read, its discussion is read, and the pull request is inspected again. It stands only when both inspections give the same pin. The title, the description, the author and the verdict of the bound account are those of the second inspection. A second inspection that fails keeps its own reason, so a pull request that was merged meanwhile is reported as not open and not as moved. A capture that failed or moved gives nothing, also when its comparison was read whole.
 
 **The pin.** A pull request names its two commits by abbreviations. Each becomes a full identity in two independent ways, and both have to agree.
 
@@ -219,6 +227,8 @@ A capture is four steps: the pull request is inspected, its comparison is read, 
 2. One request lists the two branches that the pull request names. The answer has to hold each of them exactly once, of the bound repository, and each has to end at the commit from the first step. The page has to be the first and the only one by all that it says of itself: no page before or after it, and no more branches in all than it holds.
 
 That the forge found one commit for an abbreviation is its word alone. The branch is the second witness. Both are read anew on each inspection. The pin holds the two full identities, the two branch names exactly as given, and the comparison semantics. A branch name is data: it appears in one request, as an escaped literal inside one encoded parameter, and never in a path. The effective base is not recorded in this release, and reading the comparison of a pin again is not claimed to select the same merge base.
+
+**The author and the verdict.** Two facts decide later whether the owner may publish on a change, and neither is guessed. The change is the owner's own when the UUID of its author is that of the bound account. Where the answer gives no author, or one without a UUID, authorship is unknown: `own_change` is null, and the change can be read. A name proves nothing. The verdict of the bound account is read from the `participants` of the pull request. The list has to be there. Every entry of it needs a UUID that no other entry has, `approved`, and `state`, and the two have to agree: `null` with `false`, `approved` with `true`, `changes_requested` with `false`. Anything else refuses the capture as malformed. An account that a sound list does not name has given no verdict. The verdicts and identities of other accounts are not kept and not handed out.
 
 **The comparison.** The list of changed files and the raw diff are asked for by the two full revisions, the source first, with `topic=true`. The list is the measure. One page of it is read, and a list with a further page is refused, whatever the link to that page says. The diff is read by its own counts and never by the look of a line: inside a hunk exactly the lines that its header counts are taken, so the content of a file cannot end a hunk or begin a section. Each section is tied to a listed file by the whole of its first line, which is built from the listed paths. No line is split to find a name in it.
 
@@ -298,6 +308,24 @@ There is no override that lets an approval through on partial coverage.
 
 The MCP client's own permission prompt is an optional interaction that the owner controls. The gateway enforces its policy even when the client permits every tool call automatically.
 
+### What the policy answers
+
+One evaluation decides whether a draft may be submitted. `show_draft` makes it, and `submit_review` makes it again. A refusal is no failure of `show_draft`: the preview is shown whole, with every reason that applies, each once and in this order, and without a `plan_id`.
+
+| Reason | When |
+| --- | --- |
+| `nothing_to_submit` | The draft has no effect. The other reasons are not looked for. |
+| `author_unknown` | The forge did not say by an identity who wrote the change. |
+| `own_change` | The bound account wrote it. |
+| `comment_not_permitted` | There is a comment or a summary, and `comment` is not granted. |
+| `approve_not_permitted` | There is an approval, and `approve` is not granted. |
+| `already_approved` | There is an approval, and the account has approved already. |
+| `withdrawal_required` | There is an approval, and the account has asked for changes. |
+| `summary_required` | There is an approval without a summary. |
+| `incomplete_coverage` | There is an approval, and `coverage_complete` is false. |
+
+An existing verdict and incomplete coverage do not stand against a draft that keeps the verdict. The preview shows both. A repository that grants `approve` and not `comment` permits no approval, since an approval needs a summary. `open_review` returns the configured grants as `allowed`: a grant alone does not say that this release can carry the action out.
+
 ### Disclosure and summary
 
 Disclosure is on by default and configurable per repository. The gateway renders this footer itself and shows it in the preview:
@@ -335,6 +363,34 @@ A timeout after sending a comment is `unknown`. That write is never retried auto
 Hardline never withdraws a verdict on its own after it detects a race. A compensating request could remove something the owner did meanwhile through another client, and it cannot undo a merge. A detected race or a failed verification is prominent in the result and in the journal, with the observed revisions, the confirmed effects and the recovery action to take.
 
 The private journal records the plan identifier, actor, repository and change identities, reviewed pin, coverage at submission, mode, planned effects and rendered text, step outcomes, remote identifiers and verification result. It never stores the credential or copies of the captured patches and source files. Published text may itself contain quoted source code.
+
+### What is implemented now of a submission
+
+**The draft.** `set_draft` takes the whole draft: at most ten comments, the summary included, each at most 4096 bytes before the footer, valid text without a NUL and with at least one character that shows: a letter, a digit, a sign or a symbol. Space, control and formatting characters show nothing. What Markdown makes of a text is not looked at. The texts are kept as they are. Every successful call voids the preview, also where the draft is the same. A refused call changes neither. A draft whose preview would not fit one answer beside the widest coverage is refused at once, and nothing is ever cut. A review begins with the empty draft, and `open_review` is refused where that has no room, so every open review can be shown. Measured for plain letters, about 20 KB of text fit in all, and less where JSON escapes them.
+
+**The rendering.** With disclosure on, an empty line and the footer follow every text that is published, also where the text says something like it already. The preview, the plan and its identifier are made from the same rendered texts.
+
+**The plan.** The adapter turns the draft into steps and asks nobody: the comments in their order, the summary, the approval. The core has made the steps that the draft asks for before that, compares the two by kind, place, text and order, and goes on with its own. Anything else makes no preview. The `plan_id` is `plan_` and the SHA-256, in hexadecimal digits, of the following, in this order. Each text is preceded by its length in bytes, and each length and each number is eight bytes, the highest first.
+
+1. The text `hardline plan 1`, the provider, the identity of the account.
+2. The pin: name and identity of the repository, the change, source, destination, source branch, target branch, semantics, base. An unknown base is an empty text.
+3. The verdict that the account is expected to have, and the mode.
+4. The number of grants, and the grants in alphabetical order. The disclosure, `on` or `off`.
+5. The number of steps, and of each its kind, the name and the identity of the repository, the change, and the text.
+
+Handles, coverage, names, the title, the description and times are not in it, so the same plan has the same identifier in every process. The identifier names a plan. That this review previewed it is known to the review: `submit_review` takes only the plan of the last preview that was handed over.
+
+**One call at a time.** `set_draft`, `show_draft` and `submit_review` have the draft of a review one at a time, until their result is handed over. A second call meanwhile is refused and changes nothing. The pages can be read all the while. What a call would record, a draft, a preview or a submission, is recorded when its result is handed over, as the delivery of a page is.
+
+**The submission.** A repository in live mode is refused before anything is read. In dry-run the checks are made once each, in this order, and the first that fails ends the call and records nothing.
+
+1. The `plan_id` is that of the current preview.
+2. The configuration, read anew from where the server was started with, stands in the same place and says the same of the provider, the store of the credential, the account and this repository: alias, name, identity, mode, grants and disclosure. The order of the grants and the other repositories do not matter.
+3. The pull request, read once, is open and has the same pin, the same author and the same verdict of the account.
+4. The policy still permits the plan, with the coverage by now.
+5. For an approval, the discussion, read once, is whole and says what the captured one said: the same comments by their identity, parent, author, text, place, deletion, pending state and the resolution of their thread. Names, times and the order do not matter.
+
+Every step comes back as `simulated`. This is no outcome of a write, and no remote identifier is made up. From then on the review is closed: the same plan gives the same result without a check, another plan and another draft are refused, `show_draft` shows what was submitted, and the pages stay readable. All of this ends with the process.
 
 ### The guarantee
 
@@ -414,7 +470,7 @@ type QueueSource interface {
 | `Receipt` | Confirmed effects, remote identifiers, observed state and the outcome class. |
 
 * `Compare` and `Threads` own the provider's pagination. The core receives explicit coverage and pages the captured content to the agent on its own terms. In this release `Compare` reads a single page and refuses a longer list.
-* The types are filled as the issues need them. After issue 4, `State` holds the pin, and `Comparison` holds the listed files with their patches and gaps.
+* The types are filled as the issues need them. `State` holds the pin, the author, what the change says of itself and the verdict of the one account that it is read for. `Comparison` holds the listed files with their patches and gaps. `Step` holds one effect: its kind, the change and the text. `Send` and `File` do not exist yet.
 * `Plan` does no network or filesystem I/O. It returns steps for all requested effects or refuses with a typed reason. `Send` executes exactly one step. Neither accepts an arbitrary HTTP request.
 * The adapter implements `File` from the start and returns a typed unsupported-operation error until source context is implemented in issue 12. It implements the optional `QueueSource` interface when queue discovery is added in issue 13.
 * The core deals in repositories, proposed changes, revisions and patches. It has no Git-specific revision algorithm, and the first release needs no local checkout. An adapter may use one internally later.
