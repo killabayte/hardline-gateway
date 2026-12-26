@@ -472,8 +472,9 @@ func TestTheLeastAnswerThatOpensAReview(t *testing.T) {
 	for _, c := range []review.Coverage{
 		{Files: 0, Discussion: review.Discussion{Pages: 1}},
 		{Files: 200, WithGaps: 200, Discussion: review.Discussion{Pages: 1000, Cut: true}},
-		{Files: 12, WithGaps: 3, PatchesDelivered: 4, Unread: make([]string, 5), Discussion: review.Discussion{Pages: 20}},
+		{Files: 12, WithGaps: 5, PatchesDelivered: 4, Unread: make([]string, 5), Discussion: review.Discussion{Pages: 20}},
 		{Files: 160, PatchesDelivered: 160, Discussion: review.Discussion{Pages: 1}},
+		{Files: 157, WithGaps: 157, PatchesDelivered: 157, Discussion: review.Discussion{Pages: 1}},
 	} {
 		for _, branch := range []string{"b", `<"\\é\n`, strings.Repeat("b", 5000)} {
 			for _, base := range []string{"", "abc"} {
@@ -490,10 +491,15 @@ func TestTheLeastAnswerThatOpensAReview(t *testing.T) {
 				at.PatchesDelivered, at.Unread, at.Complete = 0, []string{}, false
 				for i := range c.Files {
 					one := fileOut{FileID: r.Files[0].ID, Status: string(forge.Added), NewPath: "x", Gaps: []string{}}
-					if i < c.WithGaps {
+					// Those without a page come first, and they have a gap each.
+					without := c.Files - c.PatchesDelivered - len(c.Unread)
+					switch {
+					case i < without:
 						one.Gaps = gapsOf([]forge.Gap{forge.NoPatch})
+					case i < c.WithGaps:
+						one.Gaps = gapsOf([]forge.Gap{forge.Binary})
 					}
-					if i < c.PatchesDelivered+len(c.Unread) {
+					if i >= without {
 						one.Pages, at.Unread = 1, append(at.Unread, one.FileID)
 					}
 					out.Files = append(out.Files, one)
@@ -506,9 +512,10 @@ func TestTheLeastAnswerThatOpensAReview(t *testing.T) {
 			}
 		}
 	}
-	// No status and no gap has a shorter name.
+	// No status has a shorter name, and no gap of a file with or without a
+	// patch.
 	for gap, name := range fileGaps {
-		if len(name) < len("no_patch") {
+		if gap != forge.NoPatch && len(name) < len("binary_content") || len(name) < len("no_patch") {
 			t.Errorf("the gap %d has the name %q", gap, name)
 		}
 	}

@@ -414,6 +414,13 @@ func TestAPlanThatCannotHaveBeenAdmitted(t *testing.T) {
 			h.Plan.Steps[i].On.Repo = repo
 		}
 	}
+	// So many files, and none with a patch.
+	silent := func(files int) func(*Header) {
+		return func(h *Header) {
+			h.Plan.Steps = h.Plan.Steps[:1]
+			h.Coverage = Coverage{Files: files, FilesWithGaps: files, DiscussionCaptured: true, Pages: 1}
+		}
+	}
 	x := Published("x", true)
 	eleven := slices.Repeat([]string{x}, 11)
 	for name, tc := range map[string]struct {
@@ -459,15 +466,22 @@ func TestAPlanThatCannotHaveBeenAdmitted(t *testing.T) {
 		"as many files as can be opened":   {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 166, 166 }, true},
 		"one file more than can be opened": {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 167, 167 }, false},
 		"200 files that were read":         {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 200, 200 }, false},
-		"200 files without a patch": {func(h *Header) {
+		"many files without a patch":       {silent(198), true},
+		"one more of them":                 {silent(199), false},
+		"a file without a page and a gap": {func(h *Header) {
 			h.Plan.Steps = h.Plan.Steps[:1]
-			h.Coverage = Coverage{Files: 200, DiscussionCaptured: true, Pages: 1}
-		}, true},
-		"201 files without a patch": {func(h *Header) {
-			h.Plan.Steps = h.Plan.Steps[:1]
-			h.Coverage = Coverage{Files: 201, DiscussionCaptured: true, Pages: 1}
+			h.Coverage = Coverage{Files: 3, FilesWithGaps: 1, PatchesDelivered: 1, DiscussionCaptured: true, Pages: 1}
 		}, false},
-		"100 files": {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 100, 100 }, true},
+		"files that say why": {func(h *Header) {
+			h.Plan.Steps = h.Plan.Steps[:1]
+			h.Coverage = Coverage{Files: 3, FilesWithGaps: 2, PatchesDelivered: 1, DiscussionCaptured: true, Pages: 1}
+		}, true},
+		"gaps beside 157 patches": {func(h *Header) {
+			h.Plan.Steps = h.Plan.Steps[:1]
+			h.Coverage = Coverage{Files: 157, FilesWithGaps: 157, PatchesDelivered: 157, DiscussionCaptured: true, Pages: 1, PagesDelivered: 1}
+		}, false},
+		"as many files as a number holds": {silent(most), false},
+		"100 files":                       {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 100, 100 }, true},
 		"100 files on a long branch": {func(h *Header) {
 			h.Coverage.Files, h.Coverage.PatchesDelivered = 100, 100
 			h.Plan.Pin.SourceBranch = strings.Repeat("b", 16000)

@@ -49,6 +49,10 @@ func (h Header) Width() int {
 	return answered(shown)
 }
 
+// withoutPages is how many files have no page of a patch. Each of them has a
+// gap that says why.
+func (c Coverage) withoutPages() int { return c.Files - c.PatchesDelivered - c.UnreadFiles }
+
 // Opening is how many bytes the answer has at least that opened a review
 // with this coverage. All of its files are in that one answer, and those
 // with a patch once more as unread. What the journal does not know counts as
@@ -111,10 +115,15 @@ func (h Header) Opening() int {
 	}
 	one := file{ID: "file_" + strings.Repeat("0", bits), Status: "added", Path: "x"}
 	out.Files = slices.Repeat([]file{one}, c.Files)
+	// A file without a page says that it has no patch. One with a page can
+	// have any other gap.
 	for i := range c.FilesWithGaps {
 		out.Files[i].Gaps = []string{"no_patch"}
+		if i >= c.withoutPages() {
+			out.Files[i].Gaps = []string{"binary_content"}
+		}
 	}
-	out.Coverage.Unread = slices.Repeat([]string{one.ID}, c.PatchesDelivered+c.UnreadFiles)
+	out.Coverage.Unread = slices.Repeat([]string{one.ID}, c.Files-c.withoutPages())
 	if !c.DiscussionCaptured {
 		out.Coverage.Discussion.Captured, out.Coverage.Discussion.Gaps = "partial", []string{"comment_text_cut"}
 	}

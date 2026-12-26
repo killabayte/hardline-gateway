@@ -267,6 +267,10 @@ func (s *Store) build(ctx context.Context, captured Captured) (*Review, error) {
 				b.size += len(page.Text)
 			}
 		}
+		// Whatever else a file without a page is, it says that it has none.
+		if len(f.pages) == 0 && len(f.Gaps) == 0 {
+			f.Gaps = []forge.Gap{forge.NoPatch}
+		}
 		if f.next, f.at, err = b.cursors(kindPatchPage, len(f.pages)); err != nil {
 			return nil, err
 		}

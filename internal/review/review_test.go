@@ -792,6 +792,13 @@ func TestLimitsOfAStore(t *testing.T) {
 			t.Errorf("a fifth file: Open = %v, %v", candidate, err)
 		}
 	})
+	t.Run("a file without a page", func(t *testing.T) {
+		// The provider gave neither a patch nor a reason.
+		r := opened(t, review.NewStore(small(), &counting{}), of(file("a", ""), file("b", "1\n")))
+		if gaps := r.Files[0].Gaps; !slices.Equal(gaps, []forge.Gap{forge.NoPatch}) || len(r.Files[1].Gaps) != 0 || r.Coverage().WithGaps != 1 {
+			t.Errorf("its gaps are %v, and those of a file with a page %v", gaps, r.Files[1].Gaps)
+		}
+	})
 	t.Run("a long discussion", func(t *testing.T) {
 		// Two comments of 20 bytes fill a page.
 		long := func(comments int) review.Captured {

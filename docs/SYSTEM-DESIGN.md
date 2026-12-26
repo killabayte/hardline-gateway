@@ -189,7 +189,7 @@ An approval needs the complete inventory of changed files, complete supported pa
 
 Hardline can establish delivery. It cannot establish comprehension.
 
-Every successful result of the three reading tools and of `show_draft` carries a summary of coverage: the number of listed files, the number of files with a gap, the number of files whose pages were all delivered, the handles of the files with a page still unread, whether the discussion was captured whole and why not, its pages delivered and in all, and `coverage_complete`. A file without pages is in neither the delivered count nor the unread list. Its gaps account for it. A file is unread until the last of its pages was delivered.
+Every successful result of the three reading tools and of `show_draft` carries a summary of coverage: the number of listed files, the number of files with a gap, the number of files whose pages were all delivered, the handles of the files with a page still unread, whether the discussion was captured whole and why not, its pages delivered and in all, and `coverage_complete`. A file without pages is in neither the delivered count nor the unread list. Its gaps account for it, and it has at least one. A file is unread until the last of its pages was delivered.
 
 ```text
 coverage_complete =
@@ -435,7 +435,7 @@ What does not hold, a step that is not confirmed and a journal that fails end th
 * Some configuration can have the provider, the account, the repository, the mode and the grants.
 * Nothing in the policy stands against the steps, with the author, the earlier verdict and the coverage of the record.
 * The texts keep the rules of a draft, and the preview of the plan fits an answer.
-* The numbers of the coverage agree with each other. They keep to the 200 files and the 1000 pages of the discussion, and the answer that opened the review has room for that many files with everything else at its least: paths of one byte, no title and no description.
+* The numbers of the coverage agree with each other. They keep to the 200 files and the 1000 pages of the discussion, and the answer that opened the review has room for that many files with everything else at its least: paths of one byte, the shortest gap that a file with or without a patch can have, no title and no description.
 
 A record does not show the paths, the titles, the patches and the discussion of a review, and the journal does not know the forms that belong to the provider, such as those of a change or a revision. So it does not say that a review like this was open.
 
