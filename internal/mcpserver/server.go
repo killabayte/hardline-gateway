@@ -36,7 +36,7 @@ const (
 	maxReviews = 16
 	maxContent = 64 << 20
 	// One review takes so many changed files.
-	maxFiles = 200
+	maxFiles = journal.MaxFiles
 	// One page has so much patch text, or so much text of comments.
 	patchPage  = 16 << 10
 	threadPage = 16 << 10

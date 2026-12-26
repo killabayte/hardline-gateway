@@ -164,7 +164,7 @@ func (g *gateway) setDraft(_ context.Context, raw []byte) (answer, error) {
 		return answer{}, err
 	}
 	return g.atDesk(id, func(r *review.Review) (deed, error) {
-		install, err := r.Replace(draft, func(steps []forge.Step) bool { return previewFits(r, steps) })
+		install, err := r.Replace(draft, r.Fits)
 		if err != nil {
 			return deed{}, err
 		}
@@ -426,17 +426,6 @@ func recoveryOf(s journal.Submission) string {
 		texts = append(texts, recoveryUnverified)
 	}
 	return strings.Join(texts, " ")
-}
-
-// previewFits reports whether an answer has room for the preview of those
-// steps, whatever the policy and the coverage say by the time that it is
-// asked for. Of no steps it is the preview of the empty draft, which every
-// review begins with.
-func previewFits(r *review.Review, steps []forge.Step) bool {
-	out := previewOf(r, review.Preview{Steps: steps, Objections: review.Objections(), PlanID: strings.Repeat("f", review.PlanWidth)})
-	out.Coverage = widestCoverage
-	_, size, err := result(out)
-	return err == nil && size <= ownLimit
 }
 
 // draftText returns what a tool says of a failure of the draft, the preview

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/killabayte/hardline-gateway/internal/config"
 	"github.com/killabayte/hardline-gateway/internal/forge"
 )
 
@@ -480,7 +481,7 @@ func (s Submission) checkEnd(r record) error {
 	if !slices.Contains(want, r.Stop) {
 		return bad
 	}
-	if !s.explains(r.Stop, *r.Verification) {
+	if !s.Explains(r.Stop, *r.Verification) {
 		return illegal("a verification does not fit the end of its submission")
 	}
 	return nil
@@ -496,15 +497,19 @@ func (p Plan) Approves() bool {
 func (h Header) check() error {
 	bad := illegal("its plan is none that Hardline makes")
 	p := h.Plan
-	for _, text := range []string{p.Provider, p.Actor, p.Pin.Repo.Name, p.Pin.Repo.ID, p.Pin.Change, p.Pin.Source, p.Pin.Destination, h.Author, h.Alias} {
+	// What the owner configured, by the rules of the configuration. A review
+	// has the identities in lower case, and a plan its grants in order.
+	if !config.Admits(p.Provider, p.Actor, h.Alias, p.Pin.Repo.Name, p.Pin.Repo.ID, config.Mode(p.Mode), p.Grants) ||
+		p.Actor != strings.ToLower(p.Actor) || p.Pin.Repo.ID != strings.ToLower(p.Pin.Repo.ID) || !slices.IsSorted(p.Grants) {
+		return bad
+	}
+	// What the provider said. Its own forms are not known here.
+	for _, text := range []string{p.Pin.Change, p.Pin.Source, p.Pin.Destination, h.Author} {
 		if text == "" {
 			return bad
 		}
 	}
-	if !validVerdict(p.Verdict) || p.Mode != DryRun && p.Mode != Live || len(p.Steps) == 0 || h.Author == p.Actor {
-		return bad
-	}
-	if !slices.Equal(p.Grants, slices.Compact(Sorted(p.Grants))) || slices.Contains(p.Grants, "") {
+	if p.Pin.Semantics != forge.Topic || !validVerdict(p.Verdict) || len(p.Steps) == 0 || h.Author == p.Actor || !h.Fits() {
 		return bad
 	}
 	// The comments, at most one summary, at most one approval.
@@ -538,7 +543,7 @@ func (h Header) check() error {
 		}
 	}
 	// A discussion without a comment has a page as well.
-	if c.Pages == 0 || c.PagesDelivered > c.Pages || c.PatchesDelivered > c.Files || c.UnreadFiles > c.Files-c.PatchesDelivered || c.FilesWithGaps > c.Files ||
+	if c.Files > MaxFiles || c.Pages == 0 || c.PagesDelivered > c.Pages || c.PatchesDelivered > c.Files || c.UnreadFiles > c.Files-c.PatchesDelivered || c.FilesWithGaps > c.Files ||
 		c.Complete != (c.FilesWithGaps == 0 && c.PatchesDelivered == c.Files && c.DiscussionCaptured && c.PagesDelivered == c.Pages) {
 		return bad
 	}

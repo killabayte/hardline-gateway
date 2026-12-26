@@ -231,6 +231,13 @@ func (r *Review) Terms() Terms {
 	return terms
 }
 
+// Fits reports whether an answer has room for the preview of those steps.
+// Of no steps it is the preview of the empty draft, which every review
+// begins with. The journal goes by the same rule.
+func (r *Review) Fits(steps []forge.Step) bool {
+	return journal.Header{Alias: r.terms.Alias, Plan: r.plan(steps)}.Fits()
+}
+
 // Replace returns what puts the draft in the place of the one that the
 // review has, whole, and forgets the preview, also where the two are equal.
 // Nothing has changed before that is called. fits says whether an answer

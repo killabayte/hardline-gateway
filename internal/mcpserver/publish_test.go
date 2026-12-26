@@ -431,6 +431,35 @@ func TestTheServerWaitsForAStepThatWasSent(t *testing.T) {
 	}
 }
 
+// The width that a plan has for the journal is the room that its preview
+// takes in an answer, but for a number that is the same for every plan. So
+// what the journal takes for a plan of this release is what set_draft takes.
+func TestTheWidthOfAPlanIsThatOfItsPreview(t *testing.T) {
+	g, _ := publisherOf(t, &recording{})
+	id, _ := reviewOf(t, g)
+	r, _ := g.store.Review(id)
+	texts := []string{"x", `"\\"`, "\x01\n\t\x7f", "\u2028<&>", "яß漢🙂"}
+	for _, base := range []string{"", strings.Repeat("e", 40)} {
+		for _, branch := range append(texts, strings.Repeat(`a"`, 500)) {
+			for _, steps := range [][]forge.Step{nil, {{Kind: forge.StepApprove}}, {{Kind: forge.StepComment, Body: texts[1]}, {Kind: forge.StepComment, Body: texts[2] + texts[3]}, {Kind: forge.StepSummary, Body: strings.Repeat(texts[4], 900)}, {Kind: forge.StepApprove}}, slices.Repeat([]forge.Step{{Kind: forge.StepComment, Body: strings.Repeat("x", 4096)}}, 10)} {
+				r.Pin.SourceBranch, r.Pin.TargetBranch, r.Pin.Base = branch, "m"+branch, base
+				terms := r.Terms()
+				h := journal.Header{Alias: terms.Alias, Plan: journal.Plan{Actor: r.Actor, Pin: r.Pin, Verdict: r.Verdict, Mode: terms.Mode, Steps: steps}}
+				out := previewOf(r, review.Preview{Steps: steps, Objections: review.Objections(), PlanID: strings.Repeat("f", review.PlanWidth)})
+				out.Coverage = widestCoverage
+				_, size, err := result(out)
+				if err != nil || size-h.Width() != ownLimit-journal.MaxWidth || r.Fits(steps) != (size <= ownLimit) {
+					t.Errorf("%d steps on %.20q: %d bytes for a width of %d, which leaves %d and not %d (%v)", len(steps), branch, size, h.Width(), ownLimit-size+h.Width(), journal.MaxWidth, err)
+				}
+			}
+		}
+	}
+	h := journal.Header{Plan: journal.Plan{Pin: forge.Pin{SourceBranch: "\xff"}}}
+	if h.Fits() {
+		t.Error("a name that is no text fits")
+	}
+}
+
 // The widest result that a submission can have fits an answer: as many steps
 // as a plan has, with the longest identities, and everything to say of them.
 func TestTheWidestSubmissionFits(t *testing.T) {

@@ -122,8 +122,7 @@ func send(ctx context.Context, to Publisher, pin forge.Pin, step forge.Step, tak
 // stopOf returns why a submission stops that failed a check between two of
 // its steps.
 func stopOf(ctx context.Context, err error) journal.Stop {
-	var refusal *forge.Refusal
-	errors.As(err, &refusal)
+	shown := told(err).differs
 	switch {
 	case errors.Is(err, ErrPinMoved):
 		return journal.StopMoved
@@ -135,21 +134,15 @@ func stopOf(ctx context.Context, err error) journal.Stop {
 		return journal.StopUnreadable
 	case errors.Is(err, ErrDiscussionMoved):
 		return journal.StopDiscussion
-	case refusal != nil && refusal.Reason == forge.NotOpen:
+	case slices.Contains(shown, journal.State):
 		return journal.StopClosed
-	case refusal != nil && elsewhere(refusal.Reason):
+	case slices.Contains(shown, journal.Revisions):
 		return journal.StopMoved
 	case ctx.Err() != nil:
 		return journal.StopCancelled
 	default:
 		return journal.StopUnreadable
 	}
-}
-
-// elsewhere reports whether a refusal says that the change is about another
-// repository by now.
-func elsewhere(reason forge.Reason) bool {
-	return reason == forge.WrongRepository || reason == forge.ForeignSource
 }
 
 // sight is what was seen of the change to be otherwise than it has to be,
@@ -168,6 +161,24 @@ func (s sight) shown() *forge.State {
 	return nil
 }
 
+// told returns what a refusal shows by itself, whatever was asked for: that
+// the change is closed, or about another repository by now. Any other error
+// shows nothing.
+func told(err error) sight {
+	var refusal *forge.Refusal
+	if !errors.As(err, &refusal) {
+		return sight{}
+	}
+	switch refusal.Reason {
+	case forge.NotOpen:
+		return sight{differs: []journal.Subject{journal.State}}
+	case forge.WrongRepository, forge.ForeignSource:
+		return sight{differs: []journal.Subject{journal.Revisions}}
+	default:
+		return sight{}
+	}
+}
+
 // look asks what the change is now, and compares that with what was
 // captured. The account has to have given one of the verdicts. The error is
 // nil when the change is as it has to be.
@@ -177,14 +188,7 @@ func (r *Review) look(ctx context.Context, from Source, verdicts ...forge.Verdic
 	}
 	state, err := from.Inspect(ctx, r.on(), r.Actor)
 	if err != nil {
-		var refusal *forge.Refusal
-		switch {
-		case errors.As(err, &refusal) && refusal.Reason == forge.NotOpen:
-			return sight{differs: []journal.Subject{journal.State}}, err
-		case refusal != nil && elsewhere(refusal.Reason):
-			return sight{differs: []journal.Subject{journal.Revisions}}, err
-		}
-		return sight{}, err
+		return told(err), err
 	}
 	seen := sight{state: &state}
 	differs := func(subject journal.Subject, reason error) {
@@ -250,7 +254,7 @@ func (r *Review) undisturbed(ctx context.Context, from Source, own []published) 
 	}
 	now, err := from.Threads(ctx, r.on())
 	if err != nil {
-		return sight{}, err
+		return told(err), err
 	}
 	var seen sight
 	for _, comment := range own {
@@ -315,25 +319,14 @@ func (r *Review) saysTheSame(now forge.ThreadSet, own []published, open string) 
 // For a caller that gave up nothing more is asked.
 func (r *Review) verify(ctx context.Context, from Source, s journal.Submission, own []published, earlier sight) journal.Verification {
 	differs, missing := earlier.differs, []journal.Subject{}
-	verdicts, open := []forge.Verdict{r.Verdict}, ""
-	for i, step := range s.Steps {
-		switch {
-		case s.Plan.Steps[i].Kind != forge.StepApprove:
-			if step.Unresolved() {
-				open = s.Plan.Steps[i].Body
-			}
-		case step.Outcome == journal.Confirmed:
-			verdicts = []forge.Verdict{forge.VerdictApproved}
-		case step.Unresolved():
-			// Either may be, and neither settles it.
-			verdicts = append(verdicts, forge.VerdictApproved)
-		}
-	}
-	if _, unresolved := s.Unresolved(); unresolved {
+	// The text of a comment that may be there. An approval has none.
+	open := ""
+	if step, unresolved := s.Unresolved(); unresolved {
+		open = s.Plan.Steps[step-1].Body
 		missing = append(missing, journal.Outcomes)
 	}
 
-	seen, err := r.look(ctx, from, verdicts...)
+	seen, err := r.look(ctx, from, s.Verdicts()...)
 	differs = append(slices.Clone(differs), seen.differs...)
 	if err != nil && seen.state == nil {
 		missing = append(missing, journal.State, journal.Revisions, journal.Author, journal.Verdict)

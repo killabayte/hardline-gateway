@@ -29,12 +29,13 @@ func (s steady) Threads(context.Context, forge.ChangeRef) (forge.ThreadSet, erro
 // leads to a current plan that it refuses, so the state is made here by
 // hand: the review counts as previewed and was not read.
 func TestThePolicyStandsAtTheSubmissionToo(t *testing.T) {
-	repo := forge.Repo{Name: "w/r", ID: "{3}"}
+	const actor = "{11111111-2222-3333-4444-555555555555}"
+	repo := forge.Repo{Name: "w/r", ID: "{33333333-4444-5555-6666-777777777777}"}
 	r := &Review{
-		Pin:   forge.Pin{Repo: repo, Change: "7", Source: "a", Destination: "b"},
-		Actor: "{1}", Author: forge.Account{ID: "{2}"}, Verdict: forge.VerdictNone,
+		Pin:   forge.Pin{Repo: repo, Change: "7", Source: "a", Destination: "b", Semantics: forge.Topic},
+		Actor: actor, Author: forge.Account{ID: "{2}"}, Verdict: forge.VerdictNone,
 		Files:     []*File{{ID: "file_1", pages: make([]Page, 1), read: make([]bool, 1)}},
-		terms:     Terms{Provider: "p", Actor: "{1}", Alias: "trial", Repo: repo, Mode: ModeDryRun, Grants: []string{"comment", "approve"}},
+		terms:     Terms{Provider: "bitbucket-cloud", Actor: actor, Alias: "trial", Repo: repo, Mode: ModeDryRun, Grants: []string{"comment", "approve"}},
 		draft:     forge.Draft{Summary: "s", Decision: forge.Approve},
 		talk:      make([][]Comment, 1),
 		talkRead:  make([]bool, 1),

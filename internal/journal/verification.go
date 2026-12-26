@@ -183,55 +183,175 @@ func (s Submission) commented() bool {
 	return slices.ContainsFunc(s.Steps, func(step Step) bool { return step.RemoteID != "" })
 }
 
-// explains reports whether a submission with these steps can have stopped
-// for the reason and have the verification: whether it says what the reason
-// goes by, nothing that nobody looked for, and what one look sees together
-// as one.
-func (s Submission) explains(stop Stop, v Verification) bool {
+// Verdicts returns those that the account can have after the steps: the one
+// that it had, the approval once that was confirmed, and either while it is
+// not known whether the approval took effect.
+func (s Submission) Verdicts() []forge.Verdict {
+	verdicts := []forge.Verdict{s.Plan.Verdict}
+	for i, step := range s.Steps {
+		switch {
+		case s.Plan.Steps[i].Kind != forge.StepApprove:
+		case step.Outcome == Confirmed:
+			return []forge.Verdict{forge.VerdictApproved}
+		case step.Unresolved():
+			verdicts = append(verdicts, forge.VerdictApproved)
+		}
+	}
+	return verdicts
+}
+
+// glance is what one look can come to: the subjects that it shows to be
+// otherwise, and whether it shows the change, with its revisions, its author
+// and the verdict. A look that shows no change may still show that this is
+// closed, or about another repository by now.
+type glance struct {
+	differs []Subject
+	sees    bool
+}
+
+func (g glance) has(subject Subject) bool { return slices.Contains(g.differs, subject) }
+
+// shows reports whether the glance is told with the state that it saw.
+func (g glance) shows() bool { return g.sees && (g.has(Revisions) || g.has(Verdict)) }
+
+// glances are all that a look at the change can come to.
+var glances = func() []glance {
+	all := []glance{{}, {differs: []Subject{State}}, {differs: []Subject{Revisions}}}
+	for n := range 8 {
+		one := glance{sees: true}
+		for i, subject := range []Subject{Revisions, Author, Verdict} {
+			if n>>i&1 == 1 {
+				one.differs = append(one.differs, subject)
+			}
+		}
+		all = append(all, one)
+	}
+	return all
+}()
+
+// stoppedBy returns what the look can have come to that ended the
+// submission for that reason. For a reason that is no finding of a look it
+// is the one that shows nothing.
+func (s Submission) stoppedBy(stop Stop) []glance {
+	// The first of the subjects that differs is the reason.
+	first := func(subject Subject, before ...Subject) (some []glance) {
+		for _, g := range glances {
+			if g.has(subject) && !slices.ContainsFunc(before, g.has) {
+				some = append(some, g)
+			}
+		}
+		return some
+	}
+	switch stop {
+	case StopClosed:
+		return first(State)
+	case StopMoved:
+		return first(Revisions)
+	case StopAuthor:
+		return first(Author, Revisions)
+	case StopVerdict:
+		return first(Verdict, Revisions, Author)
+	case StopDiscussion:
+		// It is looked at before an approval, and nowhere else.
+		if s.Plan.Steps[s.intents].Kind != forge.StepApprove {
+			return nil
+		}
+		return []glance{{differs: []Subject{Discussion}}, {differs: []Subject{Comments}}, {differs: []Subject{Comments, Discussion}}}
+	default:
+		return []glance{{}}
+	}
+}
+
+// Explains reports whether a submission with these steps can have stopped
+// for the reason and have the verification.
+//
+// A verification is made of at most two looks: the one that ended the
+// submission, and the last one. So it can stand where there are two such
+// looks that give it, and nowhere else. What a publication records and what
+// the journal is read by are the same rules.
+func (s Submission) Explains(stop Stop, v Verification) bool {
 	_, unresolved := s.Unresolved()
 	if v.check(unresolved) != nil {
 		return false
 	}
-	differs := func(any ...Subject) bool {
-		return slices.ContainsFunc(any, func(one Subject) bool { return slices.Contains(v.Differs, one) })
+	if stop == StopCancelled {
+		// Whoever gave up is not asked for any more.
+		return len(v.Differs) == 0 && slices.Equal(v.Missing, s.Unseen().Missing)
 	}
-	missing := func(one Subject) bool { return slices.Contains(v.Missing, one) }
-	if !s.commented() && (differs(Comments) || missing(Comments)) || !s.Plan.Approves() && (differs(Discussion) || missing(Discussion)) {
-		return false
-	}
-	// The last look at the change shows all four of these or none, and
-	// without it nothing was compared.
-	blind, seeing := false, false
-	for _, one := range []Subject{State, Revisions, Author, Verdict} {
-		blind, seeing = blind || missing(one), seeing || !missing(one) && !differs(one)
-	}
-	if blind && (seeing || !missing(Comparison)) {
-		return false
-	}
-	if !differs(Revisions) {
-		for _, o := range v.Observed {
-			pin := s.Plan.Pin
-			if o.Source != "" && o.Source != pin.Source || o.Destination != "" && o.Destination != pin.Destination || o.Base != "" && o.Base != pin.Base {
-				return false
+	for _, ended := range s.stoppedBy(stop) {
+		for _, last := range glances {
+			if s.gives(ended, last, v) {
+				return true
 			}
 		}
 	}
-	switch stop {
-	case StopCancelled:
-		// Whoever gave up is not asked for any more.
-		none := s.Unseen()
-		return len(v.Differs) == 0 && slices.Equal(v.Missing, none.Missing)
-	case StopClosed:
-		return differs(State)
-	case StopMoved:
-		return differs(Revisions)
-	case StopAuthor:
-		return differs(Author)
-	case StopVerdict:
-		return differs(Verdict)
-	case StopDiscussion:
-		return s.Plan.Steps[s.intents].Kind == forge.StepApprove && differs(Comments, Discussion)
-	default:
-		return true
+	return false
+}
+
+// gives reports whether the two looks give the verification, whatever the
+// comparison and the discussion came to where they were read.
+func (s Submission) gives(ended, last glance, v Verification) bool {
+	differs := func(subject Subject) bool { return slices.Contains(v.Differs, subject) }
+	missing := func(subject Subject) bool { return slices.Contains(v.Missing, subject) }
+	for _, subject := range []Subject{State, Revisions, Author, Verdict} {
+		if found := ended.has(subject) || last.has(subject); found != differs(subject) || missing(subject) != (!found && !last.sees) {
+			return false
+		}
 	}
+	// Only the reviewed revisions are compared.
+	if !missing(Comparison) && (!last.sees || last.has(Revisions)) {
+		return false
+	}
+	for subject, looked := range map[Subject]bool{Comments: s.commented(), Discussion: s.Plan.Approves()} {
+		if ended.has(subject) && !differs(subject) || !looked && (differs(subject) || missing(subject)) {
+			return false
+		}
+	}
+	// A comment is missing where the discussion was not read whole, and then
+	// nothing is known of the rest but what was found before.
+	if missing(Comments) && s.Plan.Approves() && !missing(Discussion) && !ended.has(Discussion) {
+		return false
+	}
+	return s.tells(ended, last, v.Observed)
+}
+
+// tells reports whether the two looks give those states, in that order.
+func (s Submission) tells(ended, last glance, observed []Observed) bool {
+	// Of a state of which nothing can be written there is none.
+	nothing := []Observed{{}}
+	some := append(slices.Clone(observed), nothing...)
+	of := func(g glance) []Observed {
+		if g.shows() {
+			return some
+		}
+		return nothing
+	}
+	for _, one := range of(ended) {
+		if ended.shows() && !s.canShow(ended, one, s.Plan.Verdict) {
+			continue
+		}
+		for _, other := range of(last) {
+			if last.shows() && !s.canShow(last, other, s.Verdicts()...) {
+				continue
+			}
+			var both []Observed
+			for _, o := range []Observed{one, other} {
+				if o != (Observed{}) && !slices.Contains(both, o) {
+					both = append(both, o)
+				}
+			}
+			if slices.Equal(both, observed) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// canShow reports whether a look that came to this can have seen that state,
+// where the account should have had one of the verdicts. Other revisions
+// differ, and the same can: the names of the branches are not in the state.
+func (s Submission) canShow(g glance, o Observed, verdicts ...forge.Verdict) bool {
+	usual := observedOf(forge.State{Pin: s.Plan.Pin, Verdict: o.Verdict})
+	return (g.has(Revisions) || o == usual) && g.has(Verdict) != slices.Contains(verdicts, o.Verdict)
 }

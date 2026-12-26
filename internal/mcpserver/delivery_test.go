@@ -43,7 +43,7 @@ func (s still) Inspect(_ context.Context, change forge.ChangeRef, _ string) (for
 	return forge.State{Pin: forge.Pin{
 		Repo: change.Repo, Change: change.Change,
 		Source: strings.Repeat("a", 40), Destination: strings.Repeat("b", 40),
-		SourceBranch: "feature", TargetBranch: "main",
+		SourceBranch: "feature", TargetBranch: "main", Semantics: forge.Topic,
 	}}, nil
 }
 

@@ -226,7 +226,7 @@ func (g *gateway) open(ctx context.Context, args map[string]string) (answer, err
 	// A review begins with the empty draft. That is held to the room of an
 	// answer like every other, so that no review is open whose draft cannot
 	// be shown.
-	if !previewFits(candidate.Review, nil) {
+	if !candidate.Review.Fits(nil) {
 		candidate.Discard()
 		return answer{}, review.ErrWide
 	}

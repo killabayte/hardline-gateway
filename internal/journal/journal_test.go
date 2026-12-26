@@ -28,9 +28,9 @@ func storeIn(dir string, d Disk) *Store {
 
 // header is that of a plan with two comments, a summary and an approval.
 func header(mode string, change func(*Header)) Header {
-	repo := forge.Repo{Name: "workspace/repo", ID: "{aaaa}"}
-	h := Header{Alias: "trial", Author: "{2222}", Coverage: Coverage{Files: 1, PatchesDelivered: 1, DiscussionCaptured: true, Pages: 1, PagesDelivered: 1, Complete: true}, Plan: Plan{
-		Provider: "bitbucket-cloud", Actor: "{1111}", Verdict: forge.VerdictNone, Mode: mode, Grants: []string{"comment", "approve"}, Disclosure: true,
+	repo := forge.Repo{Name: "workspace/repo", ID: "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}"}
+	h := Header{Alias: "trial", Author: "{22222222-3333-4444-5555-666666666666}", Coverage: Coverage{Files: 1, PatchesDelivered: 1, DiscussionCaptured: true, Pages: 1, PagesDelivered: 1, Complete: true}, Plan: Plan{
+		Provider: "bitbucket-cloud", Actor: "{11111111-2222-3333-4444-555555555555}", Verdict: forge.VerdictNone, Mode: mode, Grants: []string{"comment", "approve"}, Disclosure: true,
 		Pin: forge.Pin{Repo: repo, Change: "7", Source: "aaaa", Destination: "bbbb", SourceBranch: "feature", TargetBranch: "main", Semantics: forge.Topic},
 	}}
 	on := forge.ChangeRef{Repo: repo, Change: "7"}
@@ -316,9 +316,10 @@ func TestADamagedJournal(t *testing.T) {
 		"a submission twice":       {again(live[0], live[0])},
 		"another text":             {swap(live, 0, "second", "third")},
 		"another plan":             {swap(live, 0, `"plan_id":"plan_`, `"plan_id":"plan_0`)},
-		"another actor":            {swap(live, 0, `"actor_id":"{1111}"`, `"actor_id":"{1112}"`)},
+		"another actor":            {swap(live, 0, `"actor_id":"{11111111-`, `"actor_id":"{11111112-`)},
 		"a mode that is none":      {swap(live, 0, `"mode":"live"`, `"mode":"dry"`)},
-		"no author":                {swap(live, 0, `"author_id":"{2222}"`, `"author_id":""`)},
+		"grants in another order":  {swap(live, 0, `["approve","comment"]`, `["comment","approve"]`)},
+		"no author":                {swap(live, 0, `"author_id":"{22222222-3333-4444-5555-666666666666}"`, `"author_id":""`)},
 		"an impossible coverage":   {swap(live, 0, `"unread_files":0`, `"unread_files":1`)},
 		"a coverage below zero":    {swap(live, 0, `"unread_files":0`, `"unread_files":-1`)},
 		"a coverage without pages": {swap(live, 0, `"discussion_pages_delivered":1`, `"discussion_pages_delivered":0`)},
@@ -407,6 +408,12 @@ func TestAPlanThatCannotHaveBeenAdmitted(t *testing.T) {
 			}
 		}
 	}
+	on := func(h *Header, repo forge.Repo) {
+		h.Plan.Pin.Repo = repo
+		for i := range h.Plan.Steps {
+			h.Plan.Steps[i].On.Repo = repo
+		}
+	}
 	x := Published("x", true)
 	eleven := slices.Repeat([]string{x}, 11)
 	for name, tc := range map[string]struct {
@@ -430,21 +437,48 @@ func TestAPlanThatCannotHaveBeenAdmitted(t *testing.T) {
 			h.Plan.Steps = h.Plan.Steps[:1]
 			h.Coverage = Coverage{Files: 1, UnreadFiles: 1, Pages: 1}
 		}, true},
-		"an approval without a summary":       {func(h *Header) { h.Plan.Steps = slices.Delete(h.Plan.Steps, 2, 3) }, false},
-		"an approval of what is approved":     {func(h *Header) { h.Plan.Verdict = forge.VerdictApproved }, false},
-		"an approval in place of a request":   {func(h *Header) { h.Plan.Verdict = forge.VerdictChangesRequested }, false},
-		"a comment on what is approved":       {func(h *Header) { h.Plan.Verdict, h.Plan.Steps = forge.VerdictApproved, h.Plan.Steps[:3] }, true},
-		"an approval that was not granted":    {func(h *Header) { h.Plan.Grants = []string{"comment"} }, false},
-		"a comment that was not granted":      {func(h *Header) { h.Plan.Grants, h.Plan.Steps = []string{"approve"}, h.Plan.Steps[:1] }, false},
-		"ten comments":                        {texts(eleven[:10]...), true},
-		"eleven comments":                     {texts(eleven...), false},
-		"a text without the footer":           {texts("x"), false},
-		"the footer alone":                    {texts(Published("", true)), false},
-		"a text that shows nothing":           {texts(Published(" \n", true)), false},
-		"a text with a NUL":                   {texts(Published("x\x00", true)), false},
-		"the longest text":                    {texts(Published(strings.Repeat("x", MaxText), true)), true},
-		"a text that is longer":               {texts(Published(strings.Repeat("x", MaxText+1), true)), false},
-		"a plain text without disclosure":     {func(h *Header) { texts("x")(h); h.Plan.Disclosure = false }, true},
+		"an approval without a summary":     {func(h *Header) { h.Plan.Steps = slices.Delete(h.Plan.Steps, 2, 3) }, false},
+		"an approval of what is approved":   {func(h *Header) { h.Plan.Verdict = forge.VerdictApproved }, false},
+		"an approval in place of a request": {func(h *Header) { h.Plan.Verdict = forge.VerdictChangesRequested }, false},
+		"a comment on what is approved":     {func(h *Header) { h.Plan.Verdict, h.Plan.Steps = forge.VerdictApproved, h.Plan.Steps[:3] }, true},
+		"an approval that was not granted":  {func(h *Header) { h.Plan.Grants = []string{"comment"} }, false},
+		"a comment that was not granted":    {func(h *Header) { h.Plan.Grants, h.Plan.Steps = []string{"approve"}, h.Plan.Steps[:1] }, false},
+		"ten comments":                      {texts(eleven[:10]...), true},
+		"eleven comments":                   {texts(eleven...), false},
+		"a text without the footer":         {texts("x"), false},
+		"the footer alone":                  {texts(Published("", true)), false},
+		"a text that shows nothing":         {texts(Published(" \n", true)), false},
+		"a text with a NUL":                 {texts(Published("x\x00", true)), false},
+		"the longest text":                  {texts(Published(strings.Repeat("x", MaxText), true)), true},
+		"a text that is longer":             {texts(Published(strings.Repeat("x", MaxText+1), true)), false},
+		"a plain text without disclosure":   {func(h *Header) { texts("x")(h); h.Plan.Disclosure = false }, true},
+		"a grant that nobody can give":      {func(h *Header) { h.Plan.Grants = []string{"approve", "comment", "merge"} }, false},
+		"every grant that there is": {func(h *Header) {
+			h.Plan.Grants = []string{"approve", "comment", "decline", "request_changes", "withdraw_approval", "withdraw_request_changes"}
+		}, true},
+		"as many files as a review takes": {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 200, 200 }, true},
+		"one file more":                   {func(h *Header) { h.Coverage.Files, h.Coverage.PatchesDelivered = 201, 201 }, false},
+		"ten of the longest texts": {func(h *Header) {
+			texts(slices.Repeat([]string{strings.Repeat("x", MaxText)}, 10)...)(h)
+			h.Plan.Disclosure = false
+		}, false},
+		"five of the longest texts": {func(h *Header) {
+			texts(slices.Repeat([]string{strings.Repeat("x", MaxText)}, 5)...)(h)
+			h.Plan.Disclosure = false
+		}, true},
+		"five of them on a long branch": {func(h *Header) {
+			texts(slices.Repeat([]string{strings.Repeat("x", MaxText)}, 5)...)(h)
+			h.Plan.Disclosure = false
+			h.Plan.Pin.SourceBranch = strings.Repeat("b", 20000)
+		}, false},
+		"another provider":                    {func(h *Header) { h.Plan.Provider = "github" }, false},
+		"an alias that is none":               {func(h *Header) { h.Alias = "The Trial" }, false},
+		"a repository without a workspace":    {func(h *Header) { on(h, forge.Repo{Name: "repo", ID: h.Plan.Pin.Repo.ID}) }, false},
+		"a repository without an identity":    {func(h *Header) { on(h, forge.Repo{Name: "workspace/repo"}) }, false},
+		"an identity in upper case":           {func(h *Header) { on(h, forge.Repo{Name: "workspace/repo", ID: strings.ToUpper(h.Plan.Pin.Repo.ID)}) }, false},
+		"an account in upper case":            {func(h *Header) { h.Plan.Actor = "{AAAAAAAA-2222-3333-4444-555555555555}" }, false},
+		"an account that is not bound":        {func(h *Header) { h.Plan.Actor = "" }, false},
+		"another comparison":                  {func(h *Header) { h.Plan.Pin.Semantics = "direct" }, false},
 		"a text that is long and undisclosed": {func(h *Header) { texts(Published(strings.Repeat("x", MaxText), true))(h); h.Plan.Disclosure = false }, false},
 	} {
 		for _, mode := range []string{Live, DryRun} {
@@ -471,6 +505,7 @@ func TestAnEndFitsItsSubmission(t *testing.T) {
 	}
 	blind := list{State, Revisions, Author, Verdict, Comparison}
 	two := func(h *Header) { h.Plan.Steps = h.Plan.Steps[:2] }
+	everyStep := []Step{confirmed("1"), confirmed("2"), confirmed("3"), {Outcome: Confirmed}}
 	for name, tc := range map[string]struct {
 		change func(*Header)
 		steps  []Step
@@ -497,6 +532,20 @@ func TestAnEndFitsItsSubmission(t *testing.T) {
 		"it could not be read, and is there again":    {two, []Step{confirmed("1")}, StopUnreadable, Seen(nil, nil), true},
 		"one part of one look is missing":             {two, []Step{confirmed("1")}, StopUnreadable, Seen(nil, list{Author, Comparison}), false},
 		"it was not seen, and it was compared":        {two, []Step{confirmed("1")}, StopUnreadable, Seen(nil, blind[:4]), false},
+		"approved, and seen without a verdict":        {nil, everyStep, StopCompleted, Seen(list{Revisions}, list{Comparison}, state("cccc", forge.VerdictNone)), false},
+		"approved, and seen approved":                 {nil, everyStep, StopCompleted, Seen(list{Revisions}, list{Comparison}, state("cccc", forge.VerdictApproved)), true},
+		"approved, and other revisions compared":      {nil, everyStep, StopCompleted, Seen(list{Revisions}, nil, state("cccc", forge.VerdictApproved)), false},
+		"approved, and seen twice":                    {nil, everyStep, StopCompleted, Seen(list{Revisions}, list{Comparison}, state("cccc", forge.VerdictApproved), state("dddd", forge.VerdictApproved)), false},
+		"it moved, and other revisions stay":          {two, []Step{confirmed("1")}, StopMoved, Seen(list{Revisions}, nil, state("cccc", forge.VerdictNone)), true},
+		"it moved, and moved on":                      {two, []Step{confirmed("1")}, StopMoved, Seen(list{Revisions}, list{Comparison}, state("cccc", forge.VerdictNone), state("dddd", forge.VerdictNone)), true},
+		"it moved on, and the last was compared":      {two, []Step{confirmed("1")}, StopMoved, Seen(list{Revisions}, nil, state("cccc", forge.VerdictNone), state("dddd", forge.VerdictNone)), false},
+		"it moved, and no state is told":              {two, []Step{confirmed("1")}, StopMoved, Seen(list{Revisions}, nil), true},
+		"the verdict moved, and no state is told":     {two, []Step{confirmed("1")}, StopVerdict, Seen(list{Verdict}, nil), false},
+		"it is not known whether it is approved":      {nil, append(slices.Clone(everyStep[:3]), unknown), StopUncertain, Seen(nil, list{Outcomes}), true},
+		"it is not known, and changes are asked for":  {nil, append(slices.Clone(everyStep[:3]), unknown), StopUncertain, Seen(list{Verdict}, list{Outcomes}, state("aaaa", forge.VerdictChangesRequested)), true},
+		"it is not known, and the approval is wrong":  {nil, append(slices.Clone(everyStep[:3]), unknown), StopUncertain, Seen(list{Verdict}, list{Outcomes}, state("aaaa", forge.VerdictApproved)), false},
+		"a comment is missing in a whole discussion":  {nil, everyStep, StopCompleted, Seen(nil, list{Comments}), false},
+		"a comment is missing in a part of it":        {nil, everyStep, StopCompleted, Seen(nil, list{Comments, Discussion}), true},
 		"given up, and verified":                      {two, []Step{confirmed("1")}, StopCancelled, Seen(nil, nil), false},
 		"given up, and something differs":             {two, []Step{confirmed("1")}, StopCancelled, Seen(list{Revisions}, append(list{Comments}, blind...)), false},
 		"given up":                                    {two, []Step{confirmed("1")}, StopCancelled, Seen(nil, append(list{Comments}, blind...)), true},
