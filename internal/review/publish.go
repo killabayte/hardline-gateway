@@ -267,7 +267,7 @@ func (r *Review) talkNow(ctx context.Context, from Source, own *confirmed, open 
 	defer end()
 	now, late, err := r.talkInTime(ctx, under, from)
 	if late {
-		err = gaveUp(under)
+		err = &forge.Refusal{Reason: forge.Unavailable, Cause: context.DeadlineExceeded}
 	}
 	if err != nil {
 		return forge.ThreadSet{}, err
@@ -294,16 +294,23 @@ func (r *Review) talkNow(ctx context.Context, from Source, own *confirmed, open 
 // or before it. late: there is no answer that came in time, though ctx still
 // lasts.
 func (r *Review) talkInTime(ctx, under context.Context, from Source) (now forge.ThreadSet, late bool, err error) {
-	if under.Err() == nil {
+	if !over(under) {
 		now, err = from.Threads(under, r.on())
 	}
 	if gone := gaveUp(ctx); gone != nil {
 		return forge.ThreadSet{}, false, gone
 	}
-	if under.Err() != nil {
+	if over(under) {
 		return forge.ThreadSet{}, true, nil
 	}
 	return now, false, err
+}
+
+// over reports whether the time of a context has passed. The context itself
+// may say so a moment later than the clock does.
+func over(ctx context.Context) bool {
+	by, limited := ctx.Deadline()
+	return ctx.Err() != nil || limited && !time.Now().Before(by)
 }
 
 // lacksItsOwn reports whether the discussion is whole and says what the

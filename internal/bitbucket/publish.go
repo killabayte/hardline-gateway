@@ -71,30 +71,36 @@ func (g writeGuard) RoundTrip(req *http.Request) (*http.Response, error) {
 // request.
 var writeHeader = []string{"Accept", "Authorization", "Content-Type", "User-Agent"}
 
-// permittedWrite returns the request as it may leave. Its body is the one
-// that was checked here, byte for byte.
+// permittedWrite returns the request as it may leave. It is made here, of
+// what was checked and of nothing else that req has.
 func permittedWrite(req *http.Request, repo forge.Repo) (checked *http.Request, ok bool) {
 	if req.Method != http.MethodPost || !atOrigin(req) || req.URL.RawQuery != "" {
 		return nil, false
 	}
 	// Nothing by which the transport could send the request a second time:
 	// no way to get the body again, and no key, which counts by its name
-	// alone. Nor anything else that is not said here.
-	if req.GetBody != nil {
+	// alone. Nor anything else that is not said here, before the body or
+	// after it.
+	if req.GetBody != nil || req.TransferEncoding != nil || req.Trailer != nil {
 		return nil, false
 	}
-	for name := range req.Header {
-		if !slices.Contains(writeHeader, name) {
+	for name, values := range req.Header {
+		if !slices.Contains(writeHeader, name) || len(values) != 1 {
 			return nil, false
 		}
 	}
+	checked, err := http.NewRequestWithContext(req.Context(), http.MethodPost, req.URL.String(), nil)
+	if err != nil {
+		return nil, false
+	}
+	checked.Header = req.Header.Clone()
 	rest, own := strings.CutPrefix(req.URL.Path, byID(repo))
 	bare := req.Body == nil || req.Body == http.NoBody
 	switch {
 	case !own:
 		return nil, false
 	case approveRest.MatchString(rest):
-		return req, bare && req.ContentLength == 0
+		return checked, bare && req.ContentLength == 0 && req.Header["Content-Type"] == nil
 	case !commentsRest.MatchString(rest) || bare || req.Header.Get("Content-Type") != "application/json":
 		return nil, false
 	}
@@ -108,8 +114,7 @@ func permittedWrite(req *http.Request, repo forge.Repo) (checked *http.Request, 
 	if json.Unmarshal(body, &said, json.RejectUnknownMembers(true)) != nil || said.Content.Raw == "" {
 		return nil, false
 	}
-	checked = req.Clone(req.Context())
-	checked.Body = io.NopCloser(bytes.NewReader(body))
+	checked.Body, checked.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	return checked, true
 }
 
@@ -170,8 +175,8 @@ func (p *Publisher) approve(ctx context.Context, change string) (forge.Receipt, 
 	if err != nil || refused {
 		return refusal(refused), err
 	}
-	// What says that it is something else is not a participant.
-	if given.Type != nil && *given.Type != "participant" {
+	// Every object says what it is.
+	if given.Type == nil || *given.Type != "participant" {
 		return forge.Receipt{}, &Error{Kind: Malformed}
 	}
 	if verdict, ok := verdictOf(&[]participant{given}, p.actor); !ok || verdict != forge.VerdictApproved {

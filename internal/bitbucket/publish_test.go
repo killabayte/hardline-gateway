@@ -193,7 +193,8 @@ func TestWhatAnAnswerToAWriteEstablishes(t *testing.T) {
 		"of another account":              {approval(other, true, `"approved"`), unknown, bitbucket.Malformed},
 		"of nobody":                       {ok(`{"type": "participant", "approved": true, "state": "approved"}`), unknown, bitbucket.Malformed},
 		"something else than an approval": {ok(strings.Replace(participantJSON(actor, "REVIEWER", true, `"approved"`), `"participant"`, `"error"`, 1)), unknown, bitbucket.Malformed},
-		"the approval, without its type":  {ok(`{"user": {"uuid": "` + actor + `"}, "approved": true, "state": "approved"}`), took, 0},
+		"an approval without its type":    {ok(`{"user": {"uuid": "` + actor + `"}, "approved": true, "state": "approved"}`), unknown, bitbucket.Malformed},
+		"an approval whose type is null":  {ok(`{"type": null, "user": {"uuid": "` + actor + `"}, "approved": true, "state": "approved"}`), unknown, bitbucket.Malformed},
 		"not approved":                    {approval(actor, false, "null"), unknown, bitbucket.Malformed},
 		"changes requested":               {approval(actor, false, `"changes_requested"`), unknown, bitbucket.Malformed},
 		"approved, by one word of two":    {approval(actor, true, "null"), unknown, bitbucket.Malformed},
@@ -463,13 +464,20 @@ func TestGuardOfAWrite(t *testing.T) {
 			r.Header.Set("Content-Type", "application/json")
 			r.ContentLength = 5
 		}),
-		"a comment without a length":   comment(func(r *http.Request) { r.ContentLength = -1 }),
-		"a comment of another type":    comment(func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }),
-		"a body that can be had again": comment(func(r *http.Request) { r.GetBody = func() (io.ReadCloser, error) { return nil, nil } }),
-		"a key for a second time":      approve(func(r *http.Request) { r.Header.Set("Idempotency-Key", "x") }),
-		"a key that is not there":      approve(func(r *http.Request) { r.Header["Idempotency-Key"] = nil }),
-		"the other key, and empty":     approve(func(r *http.Request) { r.Header["X-Idempotency-Key"] = []string{} }),
-		"the other key, not there":     comment(func(r *http.Request) { r.Header["X-Idempotency-Key"] = nil }),
+		"a comment without a length":    comment(func(r *http.Request) { r.ContentLength = -1 }),
+		"a comment of another type":     comment(func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }),
+		"a body that can be had again":  comment(func(r *http.Request) { r.GetBody = func() (io.ReadCloser, error) { return nil, nil } }),
+		"a key for a second time":       approve(func(r *http.Request) { r.Header.Set("Idempotency-Key", "x") }),
+		"a key that is not there":       approve(func(r *http.Request) { r.Header["Idempotency-Key"] = nil }),
+		"the other key, and empty":      approve(func(r *http.Request) { r.Header["X-Idempotency-Key"] = []string{} }),
+		"the other key, not there":      comment(func(r *http.Request) { r.Header["X-Idempotency-Key"] = nil }),
+		"two values for one name":       approve(func(r *http.Request) { r.Header["Accept"] = []string{"a", "b"} }),
+		"an approval with a media type": approve(func(r *http.Request) { r.Header.Set("Content-Type", "application/json") }),
+		"names after the body": approve(func(r *http.Request) {
+			r.Body, r.TransferEncoding, r.Trailer = http.NoBody, []string{"chunked"}, http.Header{"X-Extra": {"x"}}
+		}),
+		"names after a comment":        comment(func(r *http.Request) { r.Trailer = http.Header{"X-Extra": {"x"}} }),
+		"a body in parts":              comment(func(r *http.Request) { r.TransferEncoding = []string{"chunked"} }),
 		"another method in the header": approve(func(r *http.Request) { r.Header.Set("X-HTTP-Method-Override", "DELETE") }),
 	}
 	// The body of a comment has a text and nothing else.

@@ -412,11 +412,11 @@ What does not hold, a step that is not confirmed and a journal that fails end th
 | Step | Request | Took effect | Definitely refused |
 | --- | --- | --- | --- |
 | A comment, a summary | `POST pullrequests/{id}/comments` with `{"content":{"raw":TEXT}}`, the text of the preview word for word | `201` with a general comment by the account, not pending and not deleted, on this pull request where it names one, with exactly that text | `403`, `404` |
-| An approval | `POST pullrequests/{id}/approve` without a body | `200` with the account as a participant, `approved` and in the state `approved`, in an answer that does not say that it is something else | `401`, `404` |
+| An approval | `POST pullrequests/{id}/approve` without a body | `200` with a `participant` that is the account, `approved` and in the state `approved` | `401`, `404` |
 
 Every other answer, and none, leaves the step `unknown`: another status, also one of success, an answer that does not show what was asked for, a text that comes back changed, a time limit, and a connection that fails at whatever moment. The refusals are those that the API description documents for that request and no others, so a `403` to an approval is `unknown`. To say wrongly that a write was refused would let the next plan publish it twice.
 
-The last check before a request leaves knows these two forms and nothing else: the method, the address, the names in the header, and the body, which for a comment is the one member with the text. What it has checked is what is sent.
+The last check before a request leaves knows these two forms and nothing else: the method, the address, the names in the header, and the body, which for a comment is the one member with the text. What leaves is made of what it has checked, and of nothing else.
 
 A request is sent once. It has a connection of its own, and nothing by which the HTTP library could send it again: no way to get its body a second time, no idempotency key, no redirect.
 

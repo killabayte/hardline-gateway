@@ -19,18 +19,19 @@ func inABubble(test func(t *testing.T)) func(t *testing.T) {
 	return func(t *testing.T) { synctest.Test(t, test) }
 }
 
+// without takes the comments with those texts out of what is shown.
+func without(set *forge.ThreadSet, bodies ...string) {
+	set.Threads = slices.DeleteFunc(set.Threads, func(thread forge.Thread) bool {
+		return slices.ContainsFunc(bodies, func(body string) bool { return strings.HasPrefix(thread.Comments[0].Body, body+"\n") })
+	})
+}
+
 // A forge confirms a comment and shows it a moment later. The discussion is
 // asked for again, a few times and not for long, where that is all that is
 // wrong with it. Where anything else is, and when the time is over, the
 // approval is not sent. What stands immediately before an approval is always
 // the look at the change itself.
 func TestAForgeThatShowsACommentLate(t *testing.T) {
-	// without takes the comments with those texts out of what is shown.
-	without := func(set *forge.ThreadSet, bodies ...string) {
-		set.Threads = slices.DeleteFunc(set.Threads, func(thread forge.Thread) bool {
-			return slices.ContainsFunc(bodies, func(body string) bool { return strings.HasPrefix(thread.Comments[0].Body, body+"\n") })
-		})
-	}
 	say := func(set *forge.ThreadSet) {
 		set.Threads = append(set.Threads, forge.Thread{Resolution: forge.ThreadUnresolved, Comments: []forge.Comment{{ID: "9", Body: "wait"}}})
 	}
@@ -320,4 +321,50 @@ func TestACallerThatGivesUpWhileACommentIsLate(t *testing.T) {
 			t.Error("nobody gave up")
 		}
 	})
+}
+
+// tardy is a context whose time passes without anybody hearing of it, as it
+// is for the moment between the end of the time and the call that says so.
+type tardy struct {
+	context.Context
+	by time.Time
+}
+
+func (c tardy) Deadline() (time.Time, bool) { return c.by, true }
+
+// What decides is the clock, and not whether the context knows it yet.
+func TestAnAnswerAfterATimeThatNobodyHasEndedYet(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hidden int
+		stop   journal.Stop
+	}{
+		"to the first look":  {0, journal.StopUnreadable},
+		"to the second look": {1, journal.StopDiscussion},
+	} {
+		t.Run(name, inABubble(func(t *testing.T) {
+			p := newPlace(t)
+			r, id := prepared(t, "live", everything)
+			looks, sent := 0, false
+			p.tr.after = func(_ int, event string) { sent = sent || event == "send summary" }
+			p.late = func(_ context.Context, set *forge.ThreadSet) error {
+				if !sent {
+					return nil
+				}
+				if looks++; looks <= tc.hidden {
+					without(set, "the summary")
+				} else {
+					time.Sleep(2 * time.Second)
+				}
+				return nil
+			}
+			ctx := tardy{context.Background(), time.Now().Add(2 * time.Second)}
+			made, err := p.submit(ctx, r, id)
+			if err != nil || made.Stop != tc.stop || ctx.Err() != nil {
+				t.Fatalf("the submission is %+v, %v", made, err)
+			}
+			if slices.Contains(p.tr.events, "send approve") {
+				t.Errorf("the approval was sent: %q", p.tr.events)
+			}
+		}))
+	}
 }
